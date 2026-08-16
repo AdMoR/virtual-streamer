@@ -32,22 +32,23 @@ fabric between these machines.
 
 ## Model: Flux.2-klein-9B
 
-VRAM footprint per pipeline stage (source: user-supplied breakdown, not yet
-independently verified against the HF model card — see note below):
+VRAM footprint per pipeline stage. The transformer/VAE numbers below are
+confirmed against actual repo file sizes (see [Repo layout](#repo-layout));
+the FP8/activation figures are still secondary-source estimates.
 
 | Component | FP16 | FP8 |
 |---|---|---|
-| DiT transformer (9B, denoiser) | ~18 GB | ~9 GB |
-| T5-XXL text encoder | ~9.6 GB | ~4.8 GB |
-| CLIP-L text encoder | ~0.4 GB | ~0.2 GB |
-| VAE (decoder) | ~0.2 GB | ~0.2 GB |
-| Activations @ 1024×1024 | ~1–2 GB | ~1–2 GB |
+| DiT transformer (9B, denoiser) | 18.16 GB (confirmed: repo file size) | ~9 GB (estimate) |
+| Text encoder | 16.4 GB (confirmed: repo file size) | not used in this layout |
+| VAE (decoder) | 0.17 GB (confirmed: repo file size) | not used in this layout |
+| Activations @ 1024×1024 | ~1–2 GB (estimate, unverified) | ~1–2 GB (estimate, unverified) |
 
-> **Unverified**: the HF model card for `black-forest-labs/FLUX.2-klein-9B`
-> describes an "8B Qwen3 text embedder" rather than T5-XXL + CLIP-L. This is
-> a real discrepancy between sources that was not resolved — check
-> `text_encoder/config.json` in the actual downloaded repo before sizing the
-> encoder role's memory budget.
+**Resolved**: the original table (secondary source) claimed T5-XXL + CLIP-L
+text encoders (~10 GB combined). Checking the actual repo file listing shows
+`text_encoder/` totals **16.4 GB** (4 shards: 4.90 + 4.92 + 4.98 + 1.58 GB) —
+consistent with the HF model card's description of an "8B Qwen3 text
+embedder" (8B params × 2 bytes ≈ 16 GB), not T5-XXL+CLIP-L. The secondary
+source was wrong on this point.
 
 ## Role placement
 
@@ -59,15 +60,68 @@ keeps it off the network; only the cheap transfer crosses the Tailscale link.
 
 | Role | Host | Precision | Why |
 |---|---|---|---|
-| `encoder` (T5-XXL + CLIP-L) | Spark | FP16 | Spark has 128 GB, precision is irrelevant there |
-| `denoiser` (DiT 9B) | RTX 4080 | **FP8** | FP16 (~18 GB) does not fit in 16 GB; FP8 (~9 GB) does |
-| `decoder` (VAE) | RTX 4080 | FP8 checkpoint | Trivial footprint (~0.2–2.2 GB); colocated with denoiser |
+| `encoder` (8B text embedder) | Spark | FP16 | Spark has 128 GB, precision is irrelevant there |
+| `denoiser` (DiT 9B) | RTX 4080 | **FP8** | FP16 (18.16 GB) does not fit in 16 GB; FP8 (~9 GB) does |
+| `decoder` (VAE) | RTX 4080 | FP16 (unquantized) | Trivial footprint (0.17 GB) — no need to quantize |
 | `server` (DiffusionServer head) | Spark | — | Lightweight control-plane router only |
 
-Combined 4080 usage (denoiser + decoder, FP8): ~9.2–11.2 GB, leaving
-~5–7 GB headroom for a single request in flight. This headroom shrinks with
+Combined 4080 usage (denoiser FP8 + decoder FP16 VAE): ~9.2 GB, leaving
+~6–7 GB headroom for a single request in flight. This headroom shrinks with
 higher resolution or batch size — recheck the activations line before
 scaling either up.
+
+### Checkpoint composition: base repo + `--transformer-weights-path`
+
+Confirmed via `sglang.multimodal_gen.runtime.launch_server --help`: there is
+no per-role `--model-path` override. All roles in a given process share one
+`--model-path`. Mixed precision is instead achieved with a separate flag:
+
+```
+--transformer-weights-path TRANSFORMER_WEIGHTS_PATH
+    Path to pre-quantized transformer weights. Can be a single .safetensors
+    file, a directory, or a HuggingFace repo ID. Used by Nunchaku (SVDQuant)
+    and quantized single-file checkpoints.
+```
+
+So every role points `--model-path` at the base repo
+(`black-forest-labs/FLUX.2-klein-9B`, which supplies text_encoder/VAE/
+tokenizer/scheduler in FP16), and only the **denoiser** additionally passes
+`--transformer-weights-path black-forest-labs/FLUX.2-klein-9b-fp8` to swap
+in the quantized transformer. This is cleaner than the original plan (which
+assumed the FP8 "repo" was a full alternate pipeline) — it turned out to be
+a single 9.43 GB `.safetensors` file with no text_encoder/VAE/tokenizer at
+all (see [Repo layout](#repo-layout)).
+
+On the 4080, this means only ~0.2 GB (VAE + small config/tokenizer files)
+needs to come from the base repo — the 18.16 GB FP16 transformer and the
+16.4 GB text encoder are both skippable via `allow_patterns` in
+`huggingface_hub.snapshot_download`, since neither is used by the
+denoiser/decoder roles running there.
+
+### Repo layout
+
+Confirmed by listing actual files via the HF API
+(`HfApi().model_info(..., files_metadata=True)`), not assumed from docs:
+
+**`black-forest-labs/FLUX.2-klein-9B`** (base, diffusers-format):
+
+| Path | Size |
+|---|---|
+| `transformer/diffusion_pytorch_model-0000{1,2}-of-00002.safetensors` | 9.80 + 8.36 = 18.16 GB |
+| `text_encoder/model-0000{1..4}-of-00004.safetensors` | 4.90 + 4.92 + 4.98 + 1.58 = 16.4 GB |
+| `vae/diffusion_pytorch_model.safetensors` | 0.17 GB |
+| `tokenizer/`, `scheduler/`, `model_index.json` | negligible |
+
+**`black-forest-labs/FLUX.2-klein-9b-fp8`** (quantized transformer only —
+**not** a full pipeline, despite the repo name suggesting otherwise):
+
+| Path | Size |
+|---|---|
+| `flux-2-klein-9b-fp8.safetensors` | 9.43 GB |
+
+This repo is **gated separately** from the base repo — an `HF_TOKEN` valid
+for the base repo returned `403 GatedRepoError` on this one. Requesting
+access at the repo page is a separate manual approval step.
 
 ## Transport: TCP instead of RDMA
 
@@ -99,8 +153,9 @@ MOONCAKE_PROTOCOL=tcp sglang serve --model-path black-forest-labs/FLUX.2-klein-9
     --num-gpus 1 \
     --disagg-p2p-hostname 100.114.182.89
 
-# --- RTX 4080 (amor-ms-7e02-1, 100.82.249.12): denoiser role, FP8 ---
-MOONCAKE_PROTOCOL=tcp sglang serve --model-path black-forest-labs/FLUX.2-klein-9b-fp8 \
+# --- RTX 4080 (amor-ms-7e02-1, 100.82.249.12): denoiser role, FP8 transformer ---
+MOONCAKE_PROTOCOL=tcp sglang serve --model-path black-forest-labs/FLUX.2-klein-9B \
+    --transformer-weights-path black-forest-labs/FLUX.2-klein-9b-fp8 \
     --disagg-role denoiser \
     --disagg-server-addr tcp://100.114.182.89:19655 \
     --scheduler-port 19001 \
@@ -108,7 +163,7 @@ MOONCAKE_PROTOCOL=tcp sglang serve --model-path black-forest-labs/FLUX.2-klein-9
     --disagg-p2p-hostname 100.82.249.12
 
 # --- RTX 4080 (amor-ms-7e02-1, 100.82.249.12): decoder role ---
-MOONCAKE_PROTOCOL=tcp sglang serve --model-path black-forest-labs/FLUX.2-klein-9b-fp8 \
+MOONCAKE_PROTOCOL=tcp sglang serve --model-path black-forest-labs/FLUX.2-klein-9B \
     --disagg-role decoder \
     --disagg-server-addr tcp://100.114.182.89:19655 \
     --scheduler-port 19002 \
@@ -116,7 +171,7 @@ MOONCAKE_PROTOCOL=tcp sglang serve --model-path black-forest-labs/FLUX.2-klein-9
     --disagg-p2p-hostname 100.82.249.12
 
 # --- DiffusionServer head (Spark) ---
-MOONCAKE_PROTOCOL=tcp sglang serve --model-path black-forest-labs/FLUX.2-klein-9b-fp8 \
+MOONCAKE_PROTOCOL=tcp sglang serve --model-path black-forest-labs/FLUX.2-klein-9B \
     --disagg-role server \
     --encoder-urls  "tcp://100.114.182.89:19000" \
     --denoiser-urls "tcp://100.82.249.12:19001" \
@@ -128,25 +183,77 @@ MOONCAKE_PROTOCOL=tcp sglang serve --model-path black-forest-labs/FLUX.2-klein-9
 ZMQ handshakes gracefully regardless of start order — the four processes can
 be started in any sequence.
 
+## Deployment environment (RTX 4080 host)
+
+`deploy/sglang/` in this repo holds a dedicated `uv`-managed venv, isolated
+from the project's own `.venv` (this project runs services in Docker
+otherwise; this is a bare-metal GPU deployment by necessity).
+
+```bash
+uv venv deploy/sglang/.venv --python 3.11
+uv pip install --python deploy/sglang/.venv/bin/python3 "sglang[diffusion]" --prerelease=allow
+```
+
+**Footgun**: `uv pip install` targets `$VIRTUAL_ENV` when that env var is
+set, even if a different `.venv` exists in the current directory and even
+if you `cd` into it first — a bare `cd deploy/sglang && uv venv && uv pip
+install ...` will silently install into whatever `VIRTUAL_ENV` points at
+instead (in this session, the project's own `.venv`, since it was inherited
+from the parent shell). **Always pass `--python <path-to-target-venv>/bin/python3`
+explicitly** to `uv pip install`/`uv sync` when working with a non-default
+venv in this kind of session. This mistake happened once during setup —
+recovered via `uv cache clean && uv sync --reinstall` in the project root,
+verified by re-running the full unit test suite (322 passed) — no lasting
+damage, but it cost real time and briefly clobbered `torch`/`transformers`/
+several other pins in the project's venv.
+
+Confirmed working: `torch 2.11.0+cu130`, `torch.cuda.is_available() ==
+True`, device `NVIDIA GeForce RTX 4080`, `sglang 0.5.15`.
+
+### Fetching only what the 4080 needs
+
+```python
+from huggingface_hub import snapshot_download
+
+# Base repo: skip the 18.16 GB FP16 transformer and 16.4 GB text encoder —
+# neither is used by the denoiser (uses --transformer-weights-path instead)
+# or decoder (only needs vae/) roles running on this host.
+snapshot_download(
+    repo_id="black-forest-labs/FLUX.2-klein-9B",
+    allow_patterns=[
+        "model_index.json", "LICENSE.md",
+        "scheduler/*", "tokenizer/*", "vae/*",
+        "transformer/config.json",
+    ],
+)
+
+# FP8 transformer (9.43 GB) — gated separately, needs manual access
+# approval at https://huggingface.co/black-forest-labs/FLUX.2-klein-9b-fp8
+# even with an HF_TOKEN already valid for the base repo.
+snapshot_download(repo_id="black-forest-labs/FLUX.2-klein-9b-fp8")
+```
+
 ## Open questions / not yet verified
 
-1. **Per-role model path**: the encoder command above points at the FP16
-   repo while denoiser/decoder point at the FP8 repo. Not confirmed that
-   SGLang's diffusion disaggregation supports a different `--model-path` per
-   role — the multi-machine example this was adapted from used one shared
-   path for all roles. Check `sglang serve --help` for a per-role override
-   before relying on this. If unsupported, run the encoder from the FP8 repo
-   too (T5-XXL/CLIP-L weights are unaffected by DiT quantization).
-2. **Text encoder architecture** (T5-XXL+CLIP-L vs. 8B Qwen3) — see note
-   above.
+1. ~~Per-role model path~~ — **resolved**: no per-role `--model-path`
+   override exists; use `--transformer-weights-path` on the denoiser role
+   instead (see [Checkpoint composition](#checkpoint-composition-base-repo---transformer-weights-path)).
+2. ~~Text encoder architecture~~ — **resolved**: confirmed 16.4 GB / 8B
+   Qwen3-class embedder from actual repo file sizes, not T5-XXL+CLIP-L.
 3. **RTX 4060 host** is not currently part of this layout (not present in
    the Tailscale node list at time of writing — `tailscale status` showed no
    entry for it).
-4. **Flux support for `--disagg-role`**: the SGLang doc example this
-   layout is adapted from used `Wan-AI/Wan2.1-T2V-14B-Diffusers` (video).
-   The role architecture (Text-Encoder → DiT → VAE) is generic across
-   SGLang's diffusion pipeline decomposition, so it should apply to Flux,
-   but this hasn't been tested end-to-end against real Flux.2-klein weights.
+4. **Flux support for `--disagg-role`**: confirmed the flag exists and
+   accepts `{monolithic,encoder,denoiser,decoder,server,denoising}` via
+   `sglang.multimodal_gen.runtime.launch_server --help` on this install.
+   Still not verified end-to-end against real Flux.2-klein weights across
+   both hosts — blocked on the FP8 repo's gated-access approval (see below).
+5. **End-to-end run**: not yet done. Base repo components (~0.2 GB) are
+   downloaded on the 4080; the FP8 transformer download is blocked pending
+   HF access approval. The Spark side (encoder + head) has not been touched
+   at all — no shell access to `gx10-cbc5` from this session, so those two
+   processes still need to be launched manually there using the commands
+   above.
 
 ## Verification
 

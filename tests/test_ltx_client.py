@@ -14,7 +14,7 @@ from virtual_streamer.video_generation.ltx_client import (
     _PATH_FIELDS,
     _CONVENIENCE_FIELDS,
 )
-from virtual_streamer.video_generation.story_to_video import _frames_from_duration
+from virtual_streamer.video_generation.strategies.frame_utils import frames_from_duration
 
 
 # ---------------------------------------------------------------------------
@@ -414,22 +414,22 @@ class TestSubmitJobEndpoint:
 
 
 # ---------------------------------------------------------------------------
-# _frames_from_duration (story_to_video helper)
+# frames_from_duration (strategies.frame_utils helper)
 # ---------------------------------------------------------------------------
 
 class TestFramesFromDuration:
 
     def test_snaps_to_8n_plus_1(self):
         # 4.0s * 24fps = 96 raw → n=max(round(95/8), 1)=12 → 8*12+1=97
-        assert _frames_from_duration(4.0, 24) == 97
+        assert frames_from_duration(4.0, 24) == 97
 
     def test_minimum_nine_frames(self):
         # 0.1s * 24fps = 2 raw → n=max(round(1/8), 1)=1 → 9
-        assert _frames_from_duration(0.1, 24) == 9
+        assert frames_from_duration(0.1, 24) == 9
 
     def test_large_duration(self):
         # 30.0s * 24fps = 720 raw → n=max(round(719/8), 1)=90 → 721
-        assert _frames_from_duration(30.0, 24) == 721
+        assert frames_from_duration(30.0, 24) == 721
 
     @pytest.mark.parametrize("duration,fps,expected", [
         (1.0,  24,  25),   # raw=24 → n=max(round(23/8),1)=3 → 25
@@ -438,4 +438,4 @@ class TestFramesFromDuration:
         (4.0,  30,  121),  # raw=120 → n=max(round(119/8),1)=15 → 121
     ])
     def test_various_durations(self, duration, fps, expected):
-        assert _frames_from_duration(duration, fps) == expected
+        assert frames_from_duration(duration, fps) == expected

@@ -330,18 +330,23 @@
                             <label>Quality Preset</label>
                             <select id="ltxQualityPreset" onchange="applyLtxPreset(this.value)">
                                 <option value="">— custom —</option>
-                                <option value="fast" selected>Fast (distilled · 8 steps · 24 fps)</option>
-                                <option value="quality">Quality (22B · 30 steps · 24 fps)</option>
-                                <option value="high_quality">High Quality (pure_dev · 50 steps · 50 fps)</option>
+                                <option value="quality" selected>Quality (minimax H3 FL2VA Pruned 20B · 20 steps · 24 fps)</option>
+                                <option value="fast">Fast (minimax H3 FL2VA Turbo Pruned 20B · 4 steps · 24 fps)</option>
                             </select>
                         </div>
 
                         <div class="form-group">
                             <label>Model</label>
                             <select id="ltxModelType">
+                                <option value="minimax_h3_fl2va_pruned" selected>minimax H3 FL2VA Pruned 20B (first/last-frame, ~20 steps)</option>
+                                <option value="minimax_h3_fl2va">minimax H3 FL2VA 33B (first/last-frame, ~20 steps)</option>
+                                <option value="minimax_h3_fl2va_pruned_turbo">minimax H3 FL2VA Turbo Pruned 20B (first/last-frame, 4 steps)</option>
+                                <option value="minimax_h3_fl2va_turbo">minimax H3 FL2VA Turbo 33B (first/last-frame, 4 steps)</option>
+                                <option value="minimax_h3_ref2va_pruned">minimax H3 Ref2VA Pruned 20B (reference-driven, ~20 steps)</option>
+                                <option value="minimax_h3_ref2va">minimax H3 Ref2VA 33B (reference-driven, ~20 steps)</option>
                                 <option value="ltx2_22B">ltx2_22B</option>
                                 <option value="ltx2_22B_pure_dev">ltx2_22B_pure_dev</option>
-                                <option value="ltx2_22B_distilled" selected>ltx2_22B_distilled</option>
+                                <option value="ltx2_22B_distilled">ltx2_22B_distilled</option>
                                 <option value="ltx2_22B_distilled_1_1">ltx2_22B_distilled_1_1</option>
                             </select>
                         </div>
@@ -768,7 +773,7 @@
         // =============================================================================
         function getLtxParams() {
             return {
-                model_type:              document.getElementById('ltxModelType').value                || 'ltx2_22B_distilled',
+                model_type:              document.getElementById('ltxModelType').value                || 'minimax_h3_fl2va_pruned',
                 video_width:             parseInt(document.getElementById('ltxWidth').value)          || 1280,
                 video_height:            parseInt(document.getElementById('ltxHeight').value)         || 720,
                 video_duration_seconds:  parseFloat(document.getElementById('ltxDuration').value)     || 5.0,
@@ -1275,9 +1280,12 @@
         // LTX Quality Presets
         // =============================================================================
         const LTX_PRESETS = {
-            fast:         { model: 'ltx2_22B_distilled',  steps: 8,  fps: 24 },
-            quality:      { model: 'ltx2_22B',            steps: 30, fps: 24 },
-            high_quality: { model: 'ltx2_22B_pure_dev',   steps: 50, fps: 50 },
+            // H3's quality tier (fl2va-pruned · ~20 steps). 'fast' swaps in the
+            // 4-step Turbo checkpoint. FL2VA only — Ref2VA's 4-step Turbo is a
+            // LoRA, not a checkpoint, so it can't be selected by model_type here
+            // (use the API's quality_preset=fast on a ref2va model_type).
+            quality: { model: 'minimax_h3_fl2va_pruned', steps: 20, fps: 24 },
+            fast:    { model: 'minimax_h3_fl2va_pruned_turbo', steps: 4, fps: 24 },
         };
 
         function applyLtxPreset(name) {

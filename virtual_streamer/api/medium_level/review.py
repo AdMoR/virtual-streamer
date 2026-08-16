@@ -270,6 +270,11 @@ async def _run_regenerate(job_id: str, story_id: str, scene_id: str, request: Re
             db_scene_id=scene_id,
             candidates=candidates,
             minio_prefix=f"candidates/{story_id}/{scene_id}",
+            prompt=scene_input.ltx_prompt,
+            generation_params={
+                "regenerated_via": "POST /stories/{story_id}/scenes/{scene_id}/regenerate",
+                "scene_index": scene_input.scene_index,
+            },
         )
         best = next(c for c in candidates if c.selected)
         # Make the new best the scene's selected take (unselects previous takes)

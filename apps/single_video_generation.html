@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>LTX Raw Generation</title>
+  <title>Video Generation</title>
   <style>
     :root {
       --bg:      #0d1117;
@@ -218,6 +218,14 @@
       max-height: 260px; overflow-y: auto; white-space: pre; color: var(--text);
     }
 
+    /* model badge */
+    .model-note {
+      font-size: 11px; color: var(--muted); background: var(--bg3);
+      border: 1px solid var(--border); border-radius: 6px; padding: .4rem .6rem;
+      margin-bottom: .75rem; line-height: 1.5;
+    }
+    .model-note code { color: var(--cyan); }
+
     /* ── Character tab ─────────────────────────────────────── */
     .char-layout {
       display: grid; grid-template-columns: 240px 1fr;
@@ -280,7 +288,7 @@
 
 <!-- ══════════════ HEADER ══════════════ -->
 <header>
-  <h1>⚡ LTX Raw Generation</h1>
+  <h1>⚡ Video Generation</h1>
   <div class="server-bar">
     <label style="margin:0;color:var(--muted);font-size:12px;">API:</label>
     <input type="text" id="serverUrl" value="http://localhost:8000" placeholder="http://host:8000">
@@ -291,18 +299,25 @@
 
 <!-- ══════════════ TABS ══════════════ -->
 <div class="tabs">
-  <div class="tab active" onclick="switchTab('gen')">🎬 Generate</div>
+  <div class="tab active" onclick="switchTab('h3')">🗣 H3 (video+audio)</div>
+  <div class="tab" onclick="switchTab('ltx')">🎞 LTX2.3</div>
   <div class="tab" onclick="switchTab('char')">👤 Character</div>
 </div>
 
 <!-- ══════════════════════════════════════ -->
-<!-- TAB: GENERATE                         -->
+<!-- TAB: H3 (minimax H3, video+audio)     -->
 <!-- ══════════════════════════════════════ -->
-<div id="tab-gen" class="tab-panel active">
+<div id="tab-h3" class="tab-panel active">
   <div class="layout">
 
     <!-- ─── LEFT: form ─────────────────────────────── -->
-    <div class="form-col" id="genForm">
+    <div class="form-col" id="h3_genForm">
+
+      <div class="model-note">
+        MiniMax <strong>H3</strong> generates video with a synchronized soundtrack in a single pass —
+        no separate TTS/remux step. Resolution must snap to multiples of 32; fps is fixed at 24;
+        <code>video_length</code> must satisfy 107&nbsp;+&nbsp;17n frames (use duration_seconds below instead).
+      </div>
 
       <!-- MODEL & CORE -->
       <div class="section">
@@ -310,7 +325,220 @@
         <div class="row">
           <div>
             <label>model_type</label>
-            <select id="model_type">
+            <select id="h3_model_type">
+              <option value="minimax_h3_fl2va_pruned" selected>minimax H3 FL2VA Pruned 20B (first/last-frame, ~20 steps)</option>
+              <option value="minimax_h3_fl2va">minimax H3 FL2VA 33B (first/last-frame, ~20 steps)</option>
+              <option value="minimax_h3_fl2va_pruned_turbo">minimax H3 FL2VA Turbo Pruned 20B (first/last-frame, 4 steps)</option>
+              <option value="minimax_h3_fl2va_turbo">minimax H3 FL2VA Turbo 33B (first/last-frame, 4 steps)</option>
+              <option value="minimax_h3_ref2va_pruned">minimax H3 Ref2VA Pruned 20B (reference-driven, ~20 steps)</option>
+              <option value="minimax_h3_ref2va">minimax H3 Ref2VA 33B (reference-driven, ~20 steps)</option>
+            </select>
+          </div>
+          <div>
+            <label>resolution <span class="hint">(multiples of 32, snapped server-side)</span></label>
+            <input type="text" id="h3_resolution" placeholder="832x480" value="832x480">
+          </div>
+          <div>
+            <label>quality_preset <span class="hint">(FL2VA: Turbo model_type · Ref2VA: Turbo LoRA)</span></label>
+            <select id="h3_quality_preset">
+              <option value="">— default (~20 steps) —</option>
+              <option value="fast">fast (4 steps — Turbo model_type on FL2VA, Turbo LoRA on Ref2VA)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- PROMPT -->
+      <div class="section">
+        <div class="section-title">Prompt</div>
+        <label>prompt</label>
+        <textarea id="h3_prompt" rows="4" placeholder='[VISUAL]: description  [SPEECH]: "dialogue"  [SOUNDS] sound description'></textarea>
+        <label style="margin-top:.5rem">negative_prompt</label>
+        <textarea id="h3_negative_prompt" rows="2">worst quality, inconsistent motion, blurry, jittery, distorted</textarea>
+      </div>
+
+      <!-- FILES -->
+      <div class="section">
+        <div class="section-title">Input Files</div>
+        <div class="row">
+          <div>
+            <label>image_start <span class="hint">(fl2va — S)</span></label>
+            <div class="file-zone" onclick="triggerFile('h3_f_image')">
+              <input type="file" id="h3_f_image" accept="image/*" onchange="onFileChange(this,'h3_lbl_image','h3_prev_image')">
+              <span class="file-name" id="h3_lbl_image">click to select</span>
+              <span class="clear-btn" onclick="clearFile(event,'h3_f_image','h3_lbl_image','h3_prev_image')">✕</span>
+            </div>
+            <img id="h3_prev_image" class="file-preview" style="display:none;margin-top:4px">
+          </div>
+          <div>
+            <label>audio_guide <span class="hint">(ref2va — A)</span></label>
+            <div class="file-zone" onclick="triggerFile('h3_f_audio')">
+              <input type="file" id="h3_f_audio" accept="audio/*" onchange="onFileChange(this,'h3_lbl_audio',null)">
+              <span class="file-name" id="h3_lbl_audio">click to select</span>
+              <span class="clear-btn" onclick="clearFile(event,'h3_f_audio','h3_lbl_audio',null)">✕</span>
+            </div>
+            <audio id="h3_prev_audio" controls style="width:100%;margin-top:4px;display:none"></audio>
+          </div>
+        </div>
+        <div class="row" style="margin-top:.5rem">
+          <div>
+            <label>video_guide <span class="hint">(ref2va — VG)</span></label>
+            <div class="file-zone" onclick="triggerFile('h3_f_video')">
+              <input type="file" id="h3_f_video" accept="video/*" onchange="onFileChange(this,'h3_lbl_video',null)">
+              <span class="file-name" id="h3_lbl_video">click to select</span>
+              <span class="clear-btn" onclick="clearFile(event,'h3_f_video','h3_lbl_video',null)">✕</span>
+            </div>
+          </div>
+          <div>
+            <label>image_end <span class="hint">(fl2va — E)</span></label>
+            <div class="file-zone" onclick="triggerFile('h3_f_end')">
+              <input type="file" id="h3_f_end" accept="image/*" onchange="onFileChange(this,'h3_lbl_end','h3_prev_end')">
+              <span class="file-name" id="h3_lbl_end">click to select</span>
+              <span class="clear-btn" onclick="clearFile(event,'h3_f_end','h3_lbl_end','h3_prev_end')">✕</span>
+            </div>
+            <img id="h3_prev_end" class="file-preview" style="display:none;margin-top:4px">
+          </div>
+        </div>
+        <div style="margin-top:.5rem">
+          <label>image_ref <span class="hint">(ref2va — I)</span></label>
+          <div class="file-zone" onclick="triggerFile('h3_f_ref')">
+            <input type="file" id="h3_f_ref" accept="image/*" onchange="onFileChange(this,'h3_lbl_ref','h3_prev_ref')">
+            <span class="file-name" id="h3_lbl_ref">click to select</span>
+            <span class="clear-btn" onclick="clearFile(event,'h3_f_ref','h3_lbl_ref','h3_prev_ref')">✕</span>
+          </div>
+          <img id="h3_prev_ref" class="file-preview" style="display:none;margin-top:4px">
+        </div>
+        <span id="h3_charLoadedBadge" class="loaded-indicator" style="margin-top:6px;display:none">
+          ✓ Character files loaded
+        </span>
+      </div>
+
+      <!-- FLAGS -->
+      <div class="section">
+        <div class="section-title">Conditioning Flags</div>
+        <div class="flag-input-row">
+          <div style="flex:1">
+            <label>image_prompt_type <span class="hint">fl2va: S=start E=end SE=both</span></label>
+            <div class="flag-row" id="h3_chips_ipt">
+              <span class="flag-chip" onclick="toggleChip('h3_ipt','S')">S</span>
+              <span class="flag-chip" onclick="toggleChip('h3_ipt','E')">E</span>
+              <span class="flag-chip" onclick="toggleChip('h3_ipt','SE')">SE</span>
+            </div>
+            <input type="text" id="h3_ipt" placeholder="or type directly" style="margin-top:4px" oninput="syncChips('h3_ipt','h3_chips_ipt')">
+          </div>
+          <div style="flex:1">
+            <label>video_prompt_type <span class="hint">ref2va: VG V+G I</span></label>
+            <div class="flag-row" id="h3_chips_vpt">
+              <span class="flag-chip" onclick="toggleChip('h3_vpt','VG')">VG</span>
+              <span class="flag-chip" onclick="toggleChip('h3_vpt','V+G')">V+G</span>
+              <span class="flag-chip" onclick="toggleChip('h3_vpt','I')">I</span>
+            </div>
+            <input type="text" id="h3_vpt" placeholder="or type directly" style="margin-top:4px" oninput="syncChips('h3_vpt','h3_chips_vpt')">
+          </div>
+          <div style="flex:1">
+            <label>audio_prompt_type <span class="hint">ref2va: A AB K</span></label>
+            <div class="flag-row" id="h3_chips_apt">
+              <span class="flag-chip" onclick="toggleChip('h3_apt','A')">A</span>
+              <span class="flag-chip" onclick="toggleChip('h3_apt','AB')">AB</span>
+              <span class="flag-chip" onclick="toggleChip('h3_apt','K')">K</span>
+            </div>
+            <input type="text" id="h3_apt" placeholder="or type directly" style="margin-top:4px" oninput="syncChips('h3_apt','h3_chips_apt')">
+          </div>
+        </div>
+      </div>
+
+      <!-- GENERATION -->
+      <div class="section">
+        <div class="section-title">Generation</div>
+        <div class="row">
+          <div>
+            <label>duration_seconds <span class="hint">(≥5.2s — sliding window needs ≥124 frames @ 24fps)</span></label>
+            <input type="number" id="h3_duration_seconds" value="5.2" step="0.5" min="5.2">
+          </div>
+          <div>
+            <label>num_inference_steps</label>
+            <input type="number" id="h3_num_inference_steps" value="20" min="1" max="200">
+          </div>
+          <div>
+            <label>seed <span class="hint">(-1 random)</span></label>
+            <input type="number" id="h3_seed" value="-1">
+          </div>
+        </div>
+        <div class="status-line" style="margin-top:.35rem">
+          guidance_scale, sample_solver and flow_shift are fixed by the model (1.0 / euler / 12.0) — not exposed here.
+        </div>
+      </div>
+
+      <!-- LoRAs -->
+      <div class="section">
+        <div class="section-title">LoRAs</div>
+        <div id="h3_loraList" class="lora-list"></div>
+        <button class="add-lora-btn" onclick="addLora('h3_')">+ Add LoRA</button>
+        <div style="margin-top:.5rem">
+          <label>loras_multipliers <span class="hint">(space-separated; overridden by per-LoRA fields above)</span></label>
+          <input type="text" id="h3_loras_multipliers" placeholder="1.0 0.8 …">
+        </div>
+      </div>
+
+      <!-- ACTION -->
+      <div class="action-row" style="padding: .5rem 0 1.5rem">
+        <button class="btn btn-primary" onclick="generate('h3_')" id="h3_genBtn">⚡ Generate</button>
+        <button class="btn btn-secondary" onclick="showJsonPreview('h3_')">{ } Preview JSON</button>
+        <button class="btn btn-secondary" onclick="loadExampleTalkingHead()">📋 Example: Talking Head</button>
+      </div>
+
+    </div><!-- /form-col -->
+
+    <!-- ─── RIGHT: result ───────────────────────────── -->
+    <div class="result-col">
+      <div class="result-card" id="h3_progressCard" style="display:none">
+        <h3>Generation</h3>
+        <div class="progress-bar"><div class="progress-fill" id="h3_progressFill"></div></div>
+        <div class="status-line" id="h3_statusLine">Submitting…</div>
+      </div>
+
+      <div class="result-card" id="h3_videoCard" style="display:none">
+        <h3>Output</h3>
+        <video id="h3_resultVideo" controls></video>
+        <div id="h3_videoMeta" class="status-line"></div>
+        <div style="margin-top:.5rem">
+          <a id="h3_downloadLink" class="btn btn-green" download="generation.mp4" style="text-decoration:none;display:none">⬇ Download</a>
+        </div>
+      </div>
+
+      <div class="result-card" id="h3_jsonCard" style="display:none">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.5rem">
+          <h3>Request payload</h3>
+          <button class="btn btn-secondary" onclick="closeJson('h3_')" style="padding:2px 8px;font-size:11px">✕</button>
+        </div>
+        <div class="json-box" id="h3_jsonBox"></div>
+      </div>
+
+      <div class="result-card" id="h3_errorCard" style="display:none">
+        <h3 style="color:var(--red)">Error</h3>
+        <pre id="h3_errorMsg" style="font-size:11px;color:var(--red);white-space:pre-wrap"></pre>
+      </div>
+    </div><!-- /result-col -->
+
+  </div><!-- /layout -->
+</div><!-- /tab-h3 -->
+
+<!-- ══════════════════════════════════════ -->
+<!-- TAB: LTX2.3                           -->
+<!-- ══════════════════════════════════════ -->
+<div id="tab-ltx" class="tab-panel">
+  <div class="layout">
+
+    <!-- ─── LEFT: form ─────────────────────────────── -->
+    <div class="form-col" id="ltx_genForm">
+
+      <!-- MODEL & CORE -->
+      <div class="section">
+        <div class="section-title">Model</div>
+        <div class="row">
+          <div>
+            <label>model_type</label>
+            <select id="ltx_model_type">
               <option value="ltx2_22B_distilled_1_1" selected>ltx2_22B_distilled_1_1 (fast)</option>
               <option value="ltx2_22B_distilled">ltx2_22B_distilled</option>
               <option value="ltx2_22B">ltx2_22B (quality)</option>
@@ -320,7 +548,7 @@
           </div>
           <div>
             <label>resolution <span class="hint">(empty = auto from image)</span></label>
-            <input type="text" id="resolution" placeholder="auto (from image)" value="">
+            <input type="text" id="ltx_resolution" placeholder="auto (from image)" value="">
           </div>
         </div>
       </div>
@@ -329,9 +557,9 @@
       <div class="section">
         <div class="section-title">Prompt</div>
         <label>prompt</label>
-        <textarea id="prompt" rows="4" placeholder='[VISUAL]: description  [SPEECH]: "dialogue"  [SOUNDS] sound description'></textarea>
+        <textarea id="ltx_prompt" rows="4" placeholder='[VISUAL]: description  [SPEECH]: "dialogue"  [SOUNDS] sound description'></textarea>
         <label style="margin-top:.5rem">negative_prompt</label>
-        <textarea id="negative_prompt" rows="2">blurry, low quality, visual artifacts, damaged skin</textarea>
+        <textarea id="ltx_negative_prompt" rows="2">blurry, low quality, visual artifacts, damaged skin</textarea>
       </div>
 
       <!-- FILES -->
@@ -340,52 +568,52 @@
         <div class="row">
           <div>
             <label>image_start</label>
-            <div class="file-zone" onclick="triggerFile('f_image')">
-              <input type="file" id="f_image" accept="image/*" onchange="onFileChange(this,'lbl_image','prev_image')">
-              <span class="file-name" id="lbl_image">click to select</span>
-              <span class="clear-btn" onclick="clearFile(event,'f_image','lbl_image','prev_image')">✕</span>
+            <div class="file-zone" onclick="triggerFile('ltx_f_image')">
+              <input type="file" id="ltx_f_image" accept="image/*" onchange="onFileChange(this,'ltx_lbl_image','ltx_prev_image')">
+              <span class="file-name" id="ltx_lbl_image">click to select</span>
+              <span class="clear-btn" onclick="clearFile(event,'ltx_f_image','ltx_lbl_image','ltx_prev_image')">✕</span>
             </div>
-            <img id="prev_image" class="file-preview" style="display:none;margin-top:4px">
+            <img id="ltx_prev_image" class="file-preview" style="display:none;margin-top:4px">
           </div>
           <div>
             <label>audio_guide</label>
-            <div class="file-zone" onclick="triggerFile('f_audio')">
-              <input type="file" id="f_audio" accept="audio/*" onchange="onFileChange(this,'lbl_audio',null)">
-              <span class="file-name" id="lbl_audio">click to select</span>
-              <span class="clear-btn" onclick="clearFile(event,'f_audio','lbl_audio',null)">✕</span>
+            <div class="file-zone" onclick="triggerFile('ltx_f_audio')">
+              <input type="file" id="ltx_f_audio" accept="audio/*" onchange="onFileChange(this,'ltx_lbl_audio',null)">
+              <span class="file-name" id="ltx_lbl_audio">click to select</span>
+              <span class="clear-btn" onclick="clearFile(event,'ltx_f_audio','ltx_lbl_audio',null)">✕</span>
             </div>
-            <audio id="prev_audio" controls style="width:100%;margin-top:4px;display:none"></audio>
+            <audio id="ltx_prev_audio" controls style="width:100%;margin-top:4px;display:none"></audio>
           </div>
         </div>
         <div class="row" style="margin-top:.5rem">
           <div>
             <label>video_guide (V2V)</label>
-            <div class="file-zone" onclick="triggerFile('f_video')">
-              <input type="file" id="f_video" accept="video/*" onchange="onFileChange(this,'lbl_video',null)">
-              <span class="file-name" id="lbl_video">click to select</span>
-              <span class="clear-btn" onclick="clearFile(event,'f_video','lbl_video',null)">✕</span>
+            <div class="file-zone" onclick="triggerFile('ltx_f_video')">
+              <input type="file" id="ltx_f_video" accept="video/*" onchange="onFileChange(this,'ltx_lbl_video',null)">
+              <span class="file-name" id="ltx_lbl_video">click to select</span>
+              <span class="clear-btn" onclick="clearFile(event,'ltx_f_video','ltx_lbl_video',null)">✕</span>
             </div>
           </div>
           <div>
             <label>image_end</label>
-            <div class="file-zone" onclick="triggerFile('f_end')">
-              <input type="file" id="f_end" accept="image/*" onchange="onFileChange(this,'lbl_end','prev_end')">
-              <span class="file-name" id="lbl_end">click to select</span>
-              <span class="clear-btn" onclick="clearFile(event,'f_end','lbl_end','prev_end')">✕</span>
+            <div class="file-zone" onclick="triggerFile('ltx_f_end')">
+              <input type="file" id="ltx_f_end" accept="image/*" onchange="onFileChange(this,'ltx_lbl_end','ltx_prev_end')">
+              <span class="file-name" id="ltx_lbl_end">click to select</span>
+              <span class="clear-btn" onclick="clearFile(event,'ltx_f_end','ltx_lbl_end','ltx_prev_end')">✕</span>
             </div>
-            <img id="prev_end" class="file-preview" style="display:none;margin-top:4px">
+            <img id="ltx_prev_end" class="file-preview" style="display:none;margin-top:4px">
           </div>
         </div>
         <div style="margin-top:.5rem">
           <label>image_ref (identity "I" mode)</label>
-          <div class="file-zone" onclick="triggerFile('f_ref')">
-            <input type="file" id="f_ref" accept="image/*" onchange="onFileChange(this,'lbl_ref','prev_ref')">
-            <span class="file-name" id="lbl_ref">click to select</span>
-            <span class="clear-btn" onclick="clearFile(event,'f_ref','lbl_ref','prev_ref')">✕</span>
+          <div class="file-zone" onclick="triggerFile('ltx_f_ref')">
+            <input type="file" id="ltx_f_ref" accept="image/*" onchange="onFileChange(this,'ltx_lbl_ref','ltx_prev_ref')">
+            <span class="file-name" id="ltx_lbl_ref">click to select</span>
+            <span class="clear-btn" onclick="clearFile(event,'ltx_f_ref','ltx_lbl_ref','ltx_prev_ref')">✕</span>
           </div>
-          <img id="prev_ref" class="file-preview" style="display:none;margin-top:4px">
+          <img id="ltx_prev_ref" class="file-preview" style="display:none;margin-top:4px">
         </div>
-        <span id="charLoadedBadge" class="loaded-indicator" style="margin-top:6px;display:none">
+        <span id="ltx_charLoadedBadge" class="loaded-indicator" style="margin-top:6px;display:none">
           ✓ Character files loaded
         </span>
       </div>
@@ -396,31 +624,31 @@
         <div class="flag-input-row">
           <div style="flex:1">
             <label>image_prompt_type <span class="hint">S=start E=end SE=both</span></label>
-            <div class="flag-row" id="chips_ipt">
-              <span class="flag-chip" onclick="toggleChip('ipt','S')">S</span>
-              <span class="flag-chip" onclick="toggleChip('ipt','E')">E</span>
-              <span class="flag-chip" onclick="toggleChip('ipt','SE')">SE</span>
+            <div class="flag-row" id="ltx_chips_ipt">
+              <span class="flag-chip" onclick="toggleChip('ltx_ipt','S')">S</span>
+              <span class="flag-chip" onclick="toggleChip('ltx_ipt','E')">E</span>
+              <span class="flag-chip" onclick="toggleChip('ltx_ipt','SE')">SE</span>
             </div>
-            <input type="text" id="ipt" placeholder="or type directly" style="margin-top:4px" oninput="syncChips('ipt','chips_ipt')">
+            <input type="text" id="ltx_ipt" placeholder="or type directly" style="margin-top:4px" oninput="syncChips('ltx_ipt','ltx_chips_ipt')">
           </div>
           <div style="flex:1">
             <label>video_prompt_type <span class="hint">DVG PVG OVG EVG I VG</span></label>
-            <div class="flag-row" id="chips_vpt">
-              <span class="flag-chip" onclick="toggleChip('vpt','DVG')">DVG</span>
-              <span class="flag-chip" onclick="toggleChip('vpt','PVG')">PVG</span>
-              <span class="flag-chip" onclick="toggleChip('vpt','EVG')">EVG</span>
-              <span class="flag-chip" onclick="toggleChip('vpt','I')">I</span>
-              <span class="flag-chip" onclick="toggleChip('vpt','VG')">VG</span>
+            <div class="flag-row" id="ltx_chips_vpt">
+              <span class="flag-chip" onclick="toggleChip('ltx_vpt','DVG')">DVG</span>
+              <span class="flag-chip" onclick="toggleChip('ltx_vpt','PVG')">PVG</span>
+              <span class="flag-chip" onclick="toggleChip('ltx_vpt','EVG')">EVG</span>
+              <span class="flag-chip" onclick="toggleChip('ltx_vpt','I')">I</span>
+              <span class="flag-chip" onclick="toggleChip('ltx_vpt','VG')">VG</span>
             </div>
-            <input type="text" id="vpt" placeholder="or type directly" style="margin-top:4px" oninput="syncChips('vpt','chips_vpt')">
+            <input type="text" id="ltx_vpt" placeholder="or type directly" style="margin-top:4px" oninput="syncChips('ltx_vpt','ltx_chips_vpt')">
           </div>
           <div style="flex:1">
             <label>audio_prompt_type <span class="hint">A A1O (=A+ID-LoRA+output)</span></label>
-            <div class="flag-row" id="chips_apt">
-              <span class="flag-chip" onclick="toggleChip('apt','A')">A</span>
-              <span class="flag-chip" onclick="toggleChip('apt','A1O')">A1O</span>
+            <div class="flag-row" id="ltx_chips_apt">
+              <span class="flag-chip" onclick="toggleChip('ltx_apt','A')">A</span>
+              <span class="flag-chip" onclick="toggleChip('ltx_apt','A1O')">A1O</span>
             </div>
-            <input type="text" id="apt" placeholder="or type directly" style="margin-top:4px" oninput="syncChips('apt','chips_apt')">
+            <input type="text" id="ltx_apt" placeholder="or type directly" style="margin-top:4px" oninput="syncChips('ltx_apt','ltx_chips_apt')">
           </div>
         </div>
       </div>
@@ -431,33 +659,33 @@
         <div class="row">
           <div>
             <label>video_length <span class="hint">(8n+1 frames)</span></label>
-            <input type="number" id="video_length" value="97" min="9" step="8">
+            <input type="number" id="ltx_video_length" value="97" min="9" step="8">
           </div>
           <div>
             <label>duration_seconds <span class="hint">(overrides length)</span></label>
-            <input type="number" id="duration_seconds" placeholder="e.g. 4.0" step="0.5" min="0">
+            <input type="number" id="ltx_duration_seconds" placeholder="e.g. 4.0" step="0.5" min="0">
           </div>
           <div>
             <label>fps</label>
-            <input type="number" id="fps" value="24" min="1" max="60">
+            <input type="number" id="ltx_fps" value="24" min="1" max="60">
           </div>
         </div>
         <div class="row" style="margin-top:.5rem">
           <div>
             <label>num_inference_steps</label>
-            <input type="number" id="num_inference_steps" value="8" min="1" max="200">
+            <input type="number" id="ltx_num_inference_steps" value="8" min="1" max="200">
           </div>
           <div>
             <label>guidance_scale</label>
-            <input type="number" id="guidance_scale" value="1.0" step="0.1" min="0">
+            <input type="number" id="ltx_guidance_scale" value="1.0" step="0.1" min="0">
           </div>
           <div>
             <label>flow_shift</label>
-            <input type="number" id="flow_shift" value="5.0" step="0.5">
+            <input type="number" id="ltx_flow_shift" value="5.0" step="0.5">
           </div>
           <div>
             <label>seed <span class="hint">(-1 random)</span></label>
-            <input type="number" id="seed" value="-1">
+            <input type="number" id="ltx_seed" value="-1">
           </div>
         </div>
       </div>
@@ -468,15 +696,15 @@
         <div class="row">
           <div>
             <label>audio_scale</label>
-            <input type="number" id="audio_scale" value="1.0" step="0.1" min="0" max="2">
+            <input type="number" id="ltx_audio_scale" value="1.0" step="0.1" min="0" max="2">
           </div>
           <div>
             <label>audio_guidance_scale</label>
-            <input type="number" id="audio_guidance_scale" value="5.0" step="0.5" min="0">
+            <input type="number" id="ltx_audio_guidance_scale" value="5.0" step="0.5" min="0">
           </div>
           <div>
             <label>denoising_strength</label>
-            <input type="number" id="denoising_strength" value="1.0" step="0.05" min="0" max="1">
+            <input type="number" id="ltx_denoising_strength" value="1.0" step="0.05" min="0" max="1">
           </div>
         </div>
       </div>
@@ -484,11 +712,11 @@
       <!-- LoRAs -->
       <div class="section">
         <div class="section-title">LoRAs</div>
-        <div id="loraList" class="lora-list"></div>
-        <button class="add-lora-btn" onclick="addLora()">+ Add LoRA</button>
+        <div id="ltx_loraList" class="lora-list"></div>
+        <button class="add-lora-btn" onclick="addLora('ltx_')">+ Add LoRA</button>
         <div style="margin-top:.5rem">
           <label>loras_multipliers <span class="hint">(space-separated; overridden by per-LoRA fields above)</span></label>
-          <input type="text" id="loras_multipliers" placeholder="1.0 0.8 …">
+          <input type="text" id="ltx_loras_multipliers" placeholder="1.0 0.8 …">
         </div>
       </div>
 
@@ -498,7 +726,7 @@
         <div class="row">
           <div>
             <label>sample_solver</label>
-            <select id="sample_solver">
+            <select id="ltx_sample_solver">
               <option value="">— default —</option>
               <option value="euler">euler</option>
               <option value="res2s">res2s</option>
@@ -507,7 +735,7 @@
           </div>
           <div>
             <label>guidance_phases</label>
-            <select id="guidance_phases">
+            <select id="ltx_guidance_phases">
               <option value="">— default —</option>
               <option value="1">1 (dev only)</option>
               <option value="2">2 (dev + distilled LoRA)</option>
@@ -517,11 +745,11 @@
         <div class="row" style="margin-top:.5rem">
           <div>
             <label>keep_frames_video_guide <span class="hint">e.g. 17:-1</span></label>
-            <input type="text" id="keep_frames" placeholder="e.g. 17:-1">
+            <input type="text" id="ltx_keep_frames" placeholder="e.g. 17:-1">
           </div>
           <div>
             <label>remove_background_images_ref</label>
-            <select id="remove_bg_ref">
+            <select id="ltx_remove_bg_ref">
               <option value="">— server default —</option>
               <option value="1">1 (strip bg)</option>
               <option value="0">0 (keep bg)</option>
@@ -533,7 +761,7 @@
           <div class="row" style="margin-top:.5rem">
             <div>
               <label>perturbation_switch</label>
-              <select id="perturbation_switch">
+              <select id="ltx_perturbation_switch">
                 <option value="">—</option>
                 <option value="0">0 off</option>
                 <option value="1">1 SLG</option>
@@ -542,15 +770,15 @@
             </div>
             <div>
               <label>NAG_scale</label>
-              <input type="number" id="NAG_scale" placeholder="1.0" step="0.1">
+              <input type="number" id="ltx_NAG_scale" placeholder="1.0" step="0.1">
             </div>
             <div>
               <label>sliding_window_size</label>
-              <input type="number" id="sliding_window_size" placeholder="481">
+              <input type="number" id="ltx_sliding_window_size" placeholder="481">
             </div>
             <div>
               <label>sliding_window_overlap</label>
-              <input type="number" id="sliding_window_overlap" placeholder="17">
+              <input type="number" id="ltx_sliding_window_overlap" placeholder="17">
             </div>
           </div>
         </details>
@@ -558,46 +786,45 @@
 
       <!-- ACTION -->
       <div class="action-row" style="padding: .5rem 0 1.5rem">
-        <button class="btn btn-primary" onclick="generate()" id="genBtn">⚡ Generate</button>
-        <button class="btn btn-secondary" onclick="showJsonPreview()">{ } Preview JSON</button>
-        <button class="btn btn-secondary" onclick="loadExampleTalkingHead()">📋 Example: Talking Head</button>
+        <button class="btn btn-primary" onclick="generate('ltx_')" id="ltx_genBtn">⚡ Generate</button>
+        <button class="btn btn-secondary" onclick="showJsonPreview('ltx_')">{ } Preview JSON</button>
       </div>
 
     </div><!-- /form-col -->
 
     <!-- ─── RIGHT: result ───────────────────────────── -->
     <div class="result-col">
-      <div class="result-card" id="progressCard" style="display:none">
+      <div class="result-card" id="ltx_progressCard" style="display:none">
         <h3>Generation</h3>
-        <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
-        <div class="status-line" id="statusLine">Submitting…</div>
+        <div class="progress-bar"><div class="progress-fill" id="ltx_progressFill"></div></div>
+        <div class="status-line" id="ltx_statusLine">Submitting…</div>
       </div>
 
-      <div class="result-card" id="videoCard" style="display:none">
+      <div class="result-card" id="ltx_videoCard" style="display:none">
         <h3>Output</h3>
-        <video id="resultVideo" controls></video>
-        <div id="videoMeta" class="status-line"></div>
+        <video id="ltx_resultVideo" controls></video>
+        <div id="ltx_videoMeta" class="status-line"></div>
         <div style="margin-top:.5rem">
-          <a id="downloadLink" class="btn btn-green" download="generation.mp4" style="text-decoration:none;display:none">⬇ Download</a>
+          <a id="ltx_downloadLink" class="btn btn-green" download="generation.mp4" style="text-decoration:none;display:none">⬇ Download</a>
         </div>
       </div>
 
-      <div class="result-card" id="jsonCard" style="display:none">
+      <div class="result-card" id="ltx_jsonCard" style="display:none">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.5rem">
           <h3>Request payload</h3>
-          <button class="btn btn-secondary" onclick="closeJson()" style="padding:2px 8px;font-size:11px">✕</button>
+          <button class="btn btn-secondary" onclick="closeJson('ltx_')" style="padding:2px 8px;font-size:11px">✕</button>
         </div>
-        <div class="json-box" id="jsonBox"></div>
+        <div class="json-box" id="ltx_jsonBox"></div>
       </div>
 
-      <div class="result-card" id="errorCard" style="display:none">
+      <div class="result-card" id="ltx_errorCard" style="display:none">
         <h3 style="color:var(--red)">Error</h3>
-        <pre id="errorMsg" style="font-size:11px;color:var(--red);white-space:pre-wrap"></pre>
+        <pre id="ltx_errorMsg" style="font-size:11px;color:var(--red);white-space:pre-wrap"></pre>
       </div>
     </div><!-- /result-col -->
 
   </div><!-- /layout -->
-</div><!-- /tab-gen -->
+</div><!-- /tab-ltx -->
 
 <!-- ══════════════════════════════════════ -->
 <!-- TAB: CHARACTER                        -->
@@ -625,7 +852,7 @@
             <div style="font-size:12px;color:var(--muted)" id="charDetailId">—</div>
           </div>
           <button class="btn btn-primary" onclick="useCharacter()" style="margin-left:auto">
-            ⚡ Use for generation
+            ⚡ Use for generation (H3)
           </button>
         </div>
 
@@ -647,9 +874,8 @@
         <div style="font-size:11px;color:var(--muted);margin-top:.5rem">
           Clicking <strong style="color:var(--text)">Use for generation</strong> will:
           download the first identity image and voice sample, pre-fill the
-          <em>Generate</em> tab with <code>image_prompt_type=S</code>,
-          <code>audio_prompt_type=A1O</code>, and load the
-          <code>id-lora-celebvhq-ltx2.3.safetensors</code> LoRA with multiplier 1.0.
+          <em>H3</em> tab with <code>image_prompt_type=S</code>,
+          <code>audio_prompt_type=A</code>.
         </div>
       </div>
       <div id="charPlaceholder" style="color:var(--muted);padding-top:2rem;font-size:13px">
@@ -668,7 +894,9 @@ let charCache = [];          // loaded characters
 let currentCharId = null;    // selected character_id
 let charImageBlob = null;    // downloaded image bytes (for form injection)
 let charAudioBlob = null;    // downloaded audio bytes (for form injection)
-let pollTimer = null;
+const pollTimers = {};       // per-prefix poll interval handles
+
+const TAB_ORDER = ['h3', 'ltx', 'char'];
 
 /* ═══════════════════════════════════════════════════════════════
    Helpers
@@ -676,6 +904,7 @@ let pollTimer = null;
 function api(path) {
   return document.getElementById('serverUrl').value.replace(/\/$/, '') + path;
 }
+function el(id) { return document.getElementById(id); }
 
 async function testConnection() {
   const pill = document.getElementById('connPill');
@@ -690,8 +919,9 @@ async function testConnection() {
 }
 
 function switchTab(t) {
-  document.querySelectorAll('.tab').forEach((el,i) => el.classList.toggle('active', i === (t==='gen'?0:1)));
-  document.querySelectorAll('.tab-panel').forEach(el => el.classList.remove('active'));
+  const idx = TAB_ORDER.indexOf(t);
+  document.querySelectorAll('.tab').forEach((elm,i) => elm.classList.toggle('active', i === idx));
+  document.querySelectorAll('.tab-panel').forEach(elm => elm.classList.remove('active'));
   document.getElementById('tab-' + t).classList.add('active');
   if (t === 'char' && charCache.length === 0) loadCharacters();
 }
@@ -723,10 +953,11 @@ function onFileChange(inp, lblId, prevId) {
       prev.src = URL.createObjectURL(f); prev.style.display = 'block';
     }
   }
-  // show audio player for f_audio
-  if (inp.id === 'f_audio') {
-    const a = document.getElementById('prev_audio');
-    a.src = URL.createObjectURL(f); a.style.display = 'block';
+  // show audio player for the *_f_audio inputs
+  if (inp.id.endsWith('f_audio')) {
+    const audioPrevId = inp.id.replace('f_audio', 'prev_audio');
+    const a = document.getElementById(audioPrevId);
+    if (a) { a.src = URL.createObjectURL(f); a.style.display = 'block'; }
   }
 }
 
@@ -740,34 +971,38 @@ function clearFile(e, inpId, lblId, prevId) {
     const p = document.getElementById(prevId);
     p.src = ''; p.style.display = 'none';
   }
-  if (inpId === 'f_audio') {
-    const a = document.getElementById('prev_audio');
-    a.src = ''; a.style.display = 'none';
+  if (inpId.endsWith('f_audio')) {
+    const audioPrevId = inpId.replace('f_audio', 'prev_audio');
+    const a = document.getElementById(audioPrevId);
+    if (a) { a.src = ''; a.style.display = 'none'; }
   }
   // clear cached char blobs if relevant
-  if (inpId === 'f_image') charImageBlob = null;
-  if (inpId === 'f_audio') charAudioBlob = null;
+  if (inpId.endsWith('f_image')) charImageBlob = null;
+  if (inpId.endsWith('f_audio')) charAudioBlob = null;
   updateCharBadge();
 }
 
 function updateCharBadge() {
-  const badge = document.getElementById('charLoadedBadge');
-  badge.style.display = (charImageBlob || charAudioBlob) ? 'inline' : 'none';
+  const visible = (charImageBlob || charAudioBlob) ? 'inline' : 'none';
+  ['h3_charLoadedBadge', 'ltx_charLoadedBadge'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) b.style.display = visible;
+  });
 }
 
 /* ── LoRAs ──────────────────────────────────────────────────── */
-function addLora(name='', mult='1.0') {
+function addLora(prefix, name='', mult='1.0') {
   const li = document.createElement('div');
   li.className = 'lora-item';
   li.innerHTML = `
     <input type="text" class="lora-name" placeholder="filename.safetensors" value="${name}">
     <input type="number" class="lora-mult mult" placeholder="1.0" value="${mult}" step="0.1" min="0">
     <span class="rm" onclick="this.parentElement.remove()">✕</span>`;
-  document.getElementById('loraList').appendChild(li);
+  document.getElementById(prefix + 'loraList').appendChild(li);
 }
 
-function getLoraData() {
-  const items = document.querySelectorAll('.lora-item');
+function getLoraData(prefix) {
+  const items = document.querySelectorAll(`#${prefix}loraList .lora-item`);
   const names = [], mults = [];
   items.forEach(li => {
     const n = li.querySelector('.lora-name').value.trim();
@@ -799,77 +1034,76 @@ function injectFileInput(inputId, file) {
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   BUILD FORM DATA
+   BUILD FORM DATA — shared by the H3 ('h3_') and LTX ('ltx_') tabs.
+   Fields that only exist in one tab's DOM are skipped for the other.
    ═══════════════════════════════════════════════════════════════ */
-function buildFormData() {
+function buildFormData(prefix) {
   const fd = new FormData();
+  const g = id => document.getElementById(prefix + id);
 
   // core
-  fd.append('model_type',    document.getElementById('model_type').value);
-  fd.append('prompt',        document.getElementById('prompt').value);
-  fd.append('negative_prompt', document.getElementById('negative_prompt').value);
+  fd.append('model_type',    g('model_type').value);
+  fd.append('prompt',        g('prompt').value);
+  fd.append('negative_prompt', g('negative_prompt').value);
 
-  const resolution = document.getElementById('resolution').value.trim();
+  const resolution = g('resolution').value.trim();
   fd.append('resolution', resolution || '1280x720');   // default triggers auto-detect in client
 
   // generation
-  fd.append('num_inference_steps', document.getElementById('num_inference_steps').value);
-  fd.append('guidance_scale',      document.getElementById('guidance_scale').value);
-  fd.append('flow_shift',          document.getElementById('flow_shift').value);
-  fd.append('seed',                document.getElementById('seed').value);
+  fd.append('num_inference_steps', g('num_inference_steps').value);
+  if (g('guidance_scale')) fd.append('guidance_scale', g('guidance_scale').value);
+  if (g('flow_shift'))     fd.append('flow_shift', g('flow_shift').value);
+  fd.append('seed', g('seed').value);
 
-  const durVal = document.getElementById('duration_seconds').value;
+  const durVal = g('duration_seconds') ? g('duration_seconds').value : '';
   if (durVal) fd.append('duration_seconds', durVal);
-  else fd.append('video_length', document.getElementById('video_length').value);
-  fd.append('fps', document.getElementById('fps').value);
+  else if (g('video_length')) fd.append('video_length', g('video_length').value);
+  if (g('fps')) fd.append('fps', g('fps').value);
 
   // flags
-  const ipt = document.getElementById('ipt').value.trim();
-  const vpt = document.getElementById('vpt').value.trim();
-  const apt = document.getElementById('apt').value.trim();
+  const ipt = g('ipt').value.trim();
+  const vpt = g('vpt').value.trim();
+  const apt = g('apt').value.trim();
   fd.append('image_prompt_type', ipt);
   fd.append('video_prompt_type', vpt);
   fd.append('audio_prompt_type', apt);
 
-  // audio
-  fd.append('audio_scale',         document.getElementById('audio_scale').value);
-  fd.append('audio_guidance_scale', document.getElementById('audio_guidance_scale').value);
-  fd.append('denoising_strength',   document.getElementById('denoising_strength').value);
+  // quality preset (H3 only, currently)
+  if (g('quality_preset') && g('quality_preset').value) {
+    fd.append('quality_preset', g('quality_preset').value);
+  }
+
+  // audio (LTX only)
+  if (g('audio_scale'))          fd.append('audio_scale', g('audio_scale').value);
+  if (g('audio_guidance_scale')) fd.append('audio_guidance_scale', g('audio_guidance_scale').value);
+  if (g('denoising_strength'))   fd.append('denoising_strength', g('denoising_strength').value);
 
   // LoRAs
-  const { names, mults } = getLoraData();
+  const { names, mults } = getLoraData(prefix);
   if (names.length) {
     fd.append('activated_loras', names.join(','));
     fd.append('loras_multipliers', mults.join(' '));
   } else {
-    const raw = document.getElementById('loras_multipliers').value.trim();
+    const raw = g('loras_multipliers').value.trim();
     if (raw) fd.append('loras_multipliers', raw);
   }
 
-  // advanced
-  const solver = document.getElementById('sample_solver').value;
-  if (solver) fd.append('sample_solver', solver);
-  const phases = document.getElementById('guidance_phases').value;
-  if (phases) fd.append('guidance_phases', phases);
-  const kfvg = document.getElementById('keep_frames').value.trim();
-  if (kfvg) fd.append('keep_frames_video_guide', kfvg);
-  const rmBg = document.getElementById('remove_bg_ref').value;
-  if (rmBg !== '') fd.append('remove_background_images_ref', rmBg);
-  const pertSw = document.getElementById('perturbation_switch').value;
-  if (pertSw !== '') fd.append('perturbation_switch', pertSw);
-  const nag = document.getElementById('NAG_scale').value;
-  if (nag) fd.append('NAG_scale', nag);
-  const swSize = document.getElementById('sliding_window_size').value;
-  if (swSize) fd.append('sliding_window_size', swSize);
-  const swOlap = document.getElementById('sliding_window_overlap').value;
-  if (swOlap) fd.append('sliding_window_overlap', swOlap);
+  // advanced (LTX only)
+  if (g('sample_solver') && g('sample_solver').value) fd.append('sample_solver', g('sample_solver').value);
+  if (g('guidance_phases') && g('guidance_phases').value) fd.append('guidance_phases', g('guidance_phases').value);
+  if (g('keep_frames') && g('keep_frames').value.trim()) fd.append('keep_frames_video_guide', g('keep_frames').value.trim());
+  if (g('remove_bg_ref') && g('remove_bg_ref').value !== '') fd.append('remove_background_images_ref', g('remove_bg_ref').value);
+  if (g('perturbation_switch') && g('perturbation_switch').value !== '') fd.append('perturbation_switch', g('perturbation_switch').value);
+  if (g('NAG_scale') && g('NAG_scale').value) fd.append('NAG_scale', g('NAG_scale').value);
+  if (g('sliding_window_size') && g('sliding_window_size').value) fd.append('sliding_window_size', g('sliding_window_size').value);
+  if (g('sliding_window_overlap') && g('sliding_window_overlap').value) fd.append('sliding_window_overlap', g('sliding_window_overlap').value);
 
   // files
-  const fImg   = document.getElementById('f_image').files[0];
-  const fAudio = document.getElementById('f_audio').files[0];
-  const fVideo = document.getElementById('f_video').files[0];
-  const fEnd   = document.getElementById('f_end').files[0];
-  const fRef   = document.getElementById('f_ref').files[0];
+  const fImg   = g('f_image').files[0];
+  const fAudio = g('f_audio').files[0];
+  const fVideo = g('f_video').files[0];
+  const fEnd   = g('f_end').files[0];
+  const fRef   = g('f_ref').files[0];
   if (fImg)   fd.append('image', fImg);
   if (fAudio) fd.append('audio', fAudio);
   if (fVideo) fd.append('video', fVideo);
@@ -879,31 +1113,31 @@ function buildFormData() {
   return fd;
 }
 
-function showJsonPreview() {
+function showJsonPreview(prefix) {
   const d = {};
-  const fd = buildFormData();
+  const fd = buildFormData(prefix);
   for (const [k, v] of fd.entries()) {
     if (v instanceof File) d[k] = `[File: ${v.name} (${(v.size/1024).toFixed(1)}KB)]`;
     else d[k] = v;
   }
-  document.getElementById('jsonBox').textContent = JSON.stringify(d, null, 2);
-  document.getElementById('jsonCard').style.display = 'block';
+  document.getElementById(prefix + 'jsonBox').textContent = JSON.stringify(d, null, 2);
+  document.getElementById(prefix + 'jsonCard').style.display = 'block';
 }
-function closeJson() { document.getElementById('jsonCard').style.display = 'none'; }
+function closeJson(prefix) { document.getElementById(prefix + 'jsonCard').style.display = 'none'; }
 
 /* ═══════════════════════════════════════════════════════════════
-   GENERATE
+   GENERATE — prefix is 'h3_' or 'ltx_'
    ═══════════════════════════════════════════════════════════════ */
-async function generate() {
-  const btn = document.getElementById('genBtn');
+async function generate(prefix) {
+  const btn = document.getElementById(prefix + 'genBtn');
   btn.disabled = true;
-  document.getElementById('progressCard').style.display = 'block';
-  document.getElementById('videoCard').style.display    = 'none';
-  document.getElementById('errorCard').style.display    = 'none';
-  setProgress(0, 'Submitting job…');
+  document.getElementById(prefix + 'progressCard').style.display = 'block';
+  document.getElementById(prefix + 'videoCard').style.display    = 'none';
+  document.getElementById(prefix + 'errorCard').style.display    = 'none';
+  setProgress(prefix, 0, 'Submitting job…');
 
   try {
-    const fd = buildFormData();
+    const fd = buildFormData(prefix);
     const r = await fetch(api('/api/v1/video-generation/single-clip'), {
       method: 'POST', body: fd
     });
@@ -912,114 +1146,108 @@ async function generate() {
       throw new Error(`HTTP ${r.status}: ${txt}`);
     }
     const { job_id } = await r.json();
-    setProgress(.05, `Job submitted: ${job_id}`);
-    pollResult(job_id);
+    setProgress(prefix, .05, `Job submitted: ${job_id}`);
+    pollResult(prefix, job_id);
   } catch(e) {
-    showError(e.message);
+    showError(prefix, e.message);
     btn.disabled = false;
   }
 }
 
-function setProgress(pct, msg) {
-  document.getElementById('progressFill').style.width = (pct * 100) + '%';
-  document.getElementById('statusLine').textContent = msg;
+function setProgress(prefix, pct, msg) {
+  document.getElementById(prefix + 'progressFill').style.width = (pct * 100) + '%';
+  document.getElementById(prefix + 'statusLine').textContent = msg;
 }
 
-function pollResult(jobId) {
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(async () => {
+function pollResult(prefix, jobId) {
+  if (pollTimers[prefix]) clearInterval(pollTimers[prefix]);
+  pollTimers[prefix] = setInterval(async () => {
     try {
       const r = await fetch(api(`/api/v1/jobs/${jobId}`));
       const data = await r.json();
       const st = data.status;
       if (st === 'running') {
-        setProgress(.5, 'Generating…');
+        setProgress(prefix, .5, 'Generating…');
       } else if (st === 'pending') {
-        setProgress(.02, 'In queue…');
+        setProgress(prefix, .02, 'In queue…');
       } else if (st === 'completed') {
-        clearInterval(pollTimer);
-        setProgress(1, 'Done ✓');
+        clearInterval(pollTimers[prefix]);
+        setProgress(prefix, 1, 'Done ✓');
         try {
-          showResult(data.result);
+          showResult(prefix, data.result);
         } catch(renderErr) {
-          showError('Render error: ' + renderErr.message);
+          showError(prefix, 'Render error: ' + renderErr.message);
         } finally {
-          document.getElementById('genBtn').disabled = false;
+          document.getElementById(prefix + 'genBtn').disabled = false;
         }
       } else if (st === 'failed') {
-        clearInterval(pollTimer);
-        showError(data.error || 'Job failed');
-        document.getElementById('genBtn').disabled = false;
+        clearInterval(pollTimers[prefix]);
+        showError(prefix, data.error || 'Job failed');
+        document.getElementById(prefix + 'genBtn').disabled = false;
       }
     } catch(e) {
-      clearInterval(pollTimer);
-      showError(e.message);
-      document.getElementById('genBtn').disabled = false;
+      clearInterval(pollTimers[prefix]);
+      showError(prefix, e.message);
+      document.getElementById(prefix + 'genBtn').disabled = false;
     }
   }, 4000);
 }
 
-function showResult(result) {
+function showResult(prefix, result) {
   if (!result) throw new Error('No result data returned by server');
-  const card = document.getElementById('videoCard');
+  const card = document.getElementById(prefix + 'videoCard');
   card.style.display = 'block';
 
   if (result.video_b64) {
     // Use a data URI — the browser decodes base64 natively without blocking the main thread.
-    const video = document.getElementById('resultVideo');
+    const video = document.getElementById(prefix + 'resultVideo');
     video.src = 'data:video/mp4;base64,' + result.video_b64;
     video.load();   // required to trigger loading after a programmatic src change
 
     // Also make a blob URL for the download link (avoids embedding the giant base64 in the href)
     const bytes = Uint8Array.from(atob(result.video_b64), c => c.charCodeAt(0));
     const blob  = new Blob([bytes], { type: 'video/mp4' });
-    const dl = document.getElementById('downloadLink');
+    const dl = document.getElementById(prefix + 'downloadLink');
     dl.href = URL.createObjectURL(blob);
     dl.style.display = 'inline-block';
 
-    document.getElementById('videoMeta').textContent =
+    document.getElementById(prefix + 'videoMeta').textContent =
       `${result.width}×${result.height}  ${result.fps}fps  ${result.duration_seconds?.toFixed(1)}s`;
   }
 }
 
-function showError(msg) {
-  document.getElementById('errorCard').style.display = 'block';
-  document.getElementById('errorMsg').textContent = msg;
-  setProgress(0, 'Error');
+function showError(prefix, msg) {
+  document.getElementById(prefix + 'errorCard').style.display = 'block';
+  document.getElementById(prefix + 'errorMsg').textContent = msg;
+  setProgress(prefix, 0, 'Error');
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   EXAMPLE PRESETS
+   EXAMPLE PRESETS (H3 talking head)
    ═══════════════════════════════════════════════════════════════ */
 function loadExampleTalkingHead() {
-  document.getElementById('model_type').value = 'ltx2_22B_distilled_1_1';
-  document.getElementById('prompt').value =
+  document.getElementById('h3_model_type').value = 'minimax_h3_fl2va_pruned';
+  document.getElementById('h3_prompt').value =
     '[VISUAL]: A man speaking to the camera, expressive face, cinematic\n[SPEECH]: \'Coucou Jamy, je pense très fort à toi\'\n[SOUNDS] The man is enthusiastic';
-  document.getElementById('negative_prompt').value = 'blurry, low quality, visual artifacts, damaged skin';
-  document.getElementById('resolution').value = '';   // auto from image
-  document.getElementById('video_length').value = '241';
-  document.getElementById('num_inference_steps').value = '8';
-  document.getElementById('guidance_scale').value = '1.0';
-  document.getElementById('flow_shift').value = '5.0';
-  document.getElementById('audio_scale').value = '1.0';
-  document.getElementById('audio_guidance_scale').value = '5.0';
-  document.getElementById('guidance_phases').value = '2';
-  document.getElementById('sample_solver').value = 'distilled_8_steps';
+  document.getElementById('h3_negative_prompt').value = 'worst quality, inconsistent motion, blurry, jittery, distorted';
+  document.getElementById('h3_resolution').value = '832x480';
+  document.getElementById('h3_duration_seconds').value = '5.2';
+  document.getElementById('h3_num_inference_steps').value = '20';
+  document.getElementById('h3_quality_preset').value = '';
   // flags
-  document.getElementById('ipt').value = 'S';
-  document.getElementById('apt').value = 'A1O';
-  document.getElementById('vpt').value = '';
-  syncChips('ipt','chips_ipt'); syncChips('apt','chips_apt'); syncChips('vpt','chips_vpt');
+  document.getElementById('h3_ipt').value = 'S';
+  document.getElementById('h3_apt').value = '';
+  document.getElementById('h3_vpt').value = '';
+  syncChips('h3_ipt','h3_chips_ipt'); syncChips('h3_apt','h3_chips_apt'); syncChips('h3_vpt','h3_chips_vpt');
   // LoRA
-  document.getElementById('loraList').innerHTML = '';
-  addLora('id-lora-celebvhq-ltx2.3.safetensors', '1.0');
+  document.getElementById('h3_loraList').innerHTML = '';
   // notify
-  setStatus('Talking-head example loaded — add image + audio files and click Generate.');
+  setStatus('h3_', 'Talking-head example loaded — add image + audio files and click Generate.');
 }
 
-function setStatus(msg) {
-  document.getElementById('statusLine').textContent = msg;
-  document.getElementById('progressCard').style.display = 'block';
+function setStatus(prefix, msg) {
+  document.getElementById(prefix + 'statusLine').textContent = msg;
+  document.getElementById(prefix + 'progressCard').style.display = 'block';
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -1120,26 +1348,27 @@ async function useCharacter() {
   const char = charCache.find(c => c.character_id === currentCharId);
   if (!char) return;
 
-  // fill form with talking-head defaults
+  // fill H3 form with talking-head defaults
   loadExampleTalkingHead();
+  document.getElementById('h3_apt').value = 'A';
+  syncChips('h3_apt','h3_chips_apt');
 
   // inject image
   if (charImageBlob) {
     const fname = char.identity_images[0].split('/').pop();
-    injectFileInput('f_image', blobToFile(charImageBlob, fname));
+    injectFileInput('h3_f_image', blobToFile(charImageBlob, fname));
   }
   // inject audio
   if (charAudioBlob) {
     const fname = (char.voice_samples[0].sample_storage_path || 'voice.wav').split('/').pop();
-    injectFileInput('f_audio', blobToFile(charAudioBlob, fname));
+    injectFileInput('h3_f_audio', blobToFile(charAudioBlob, fname));
   }
 
-  charImageBlob = charImageBlob ? charImageBlob : null;  // keep for form data
   updateCharBadge();
 
-  // switch to generate tab
-  switchTab('gen');
-  setStatus(`Character "${char.name || currentCharId}" loaded — review parameters and click Generate.`);
+  // switch to H3 tab
+  switchTab('h3');
+  setStatus('h3_', `Character "${char.name || currentCharId}" loaded — review parameters and click Generate.`);
 }
 
 /* ═══════════════════════════════════════════════════════════════

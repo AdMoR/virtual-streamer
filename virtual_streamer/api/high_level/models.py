@@ -35,6 +35,7 @@ class VideoGenerationRequest(BaseModel):
     story_template_id: str
 
     # Video generation parameters
+    model_type: str = "minimax_h3_fl2va_pruned"
     video_width: int = 1280
     video_height: int = 720
     video_duration_seconds: float = 5.0
@@ -81,6 +82,7 @@ class VideoGenerationRequest(BaseModel):
         return VideoGenerationParams(
             prompt=prompt,
             negative_prompt=DEFAULT_NEGATIVE_PROMPT,
+            model_type=self.model_type,
             resolution=f"{self.video_width}x{self.video_height}",
             duration_seconds=self.video_duration_seconds,
             fps=self.video_fps,
@@ -118,6 +120,7 @@ class VideoFromScriptRequest(BaseModel):
     locations: List[Dict[str, Any]]
 
     # Video params
+    model_type: str = "minimax_h3_fl2va_pruned"
     video_width: int = 1280
     video_height: int = 720
     video_duration_seconds: float = 5.0
@@ -160,6 +163,7 @@ class VideoFromScriptRequest(BaseModel):
         return VideoGenerationParams(
             prompt=prompt,
             negative_prompt=DEFAULT_NEGATIVE_PROMPT,
+            model_type=self.model_type,
             resolution=f"{self.video_width}x{self.video_height}",
             duration_seconds=self.video_duration_seconds,
             fps=self.video_fps,

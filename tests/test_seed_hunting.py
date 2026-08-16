@@ -191,6 +191,49 @@ async def test_persist_candidates_uploads_and_inserts(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_persist_candidates_records_prompt_and_params(tmp_path):
+    """A stored take must carry what would reproduce it.
+
+    Without the prompt, `generation_params` holds only `prompt_id` — the
+    basename of the output file — so the row cannot say what text produced the
+    video, and the scene's own prompt is not a substitute once the scene has
+    been re-generated from an edited brief.
+    """
+    cand = CandidateResult(
+        candidate_id="cid", seed=7, segment=make_segment(7), verdict=verdict(True, 9.0),
+    )
+    repo = MagicMock(create_candidate=AsyncMock())
+
+    await persist_candidates(
+        repo, None, "scene-uuid", [cand], "p",
+        prompt="A man walks toward the camera in a workshop",
+        generation_params={"resolution": "480x832", "scene_index": 3},
+    )
+
+    params = repo.create_candidate.await_args.kwargs["generation_params"]
+    assert params["prompt"] == "A man walks toward the camera in a workshop"
+    assert params["resolution"] == "480x832"
+    assert params["scene_index"] == 3
+    # The pre-existing keys survive alongside the new ones.
+    assert params["prompt_id"] == "prompt_7"
+    assert params["duration_seconds"] == 5.0
+
+
+@pytest.mark.asyncio
+async def test_persist_candidates_without_prompt_stays_backward_compatible():
+    """Callers that pass no prompt still get the original params, minus a `prompt` key."""
+    cand = CandidateResult(
+        candidate_id="cid", seed=8, segment=make_segment(8), verdict=verdict(True, 9.0),
+    )
+    repo = MagicMock(create_candidate=AsyncMock())
+
+    await persist_candidates(repo, None, "scene-uuid", [cand], "p")
+
+    params = repo.create_candidate.await_args.kwargs["generation_params"]
+    assert params == {"prompt_id": "prompt_8", "duration_seconds": 5.0}
+
+
+@pytest.mark.asyncio
 async def test_persist_candidates_swallows_errors():
     cand = CandidateResult(
         candidate_id="cid", seed=1, segment=make_segment(1), verdict=verdict(True, 8.0),

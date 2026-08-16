@@ -18,7 +18,7 @@ import shutil
 import tempfile
 import uuid
 from datetime import datetime
-from typing import Optional, Dict, List
+from typing import Any, Optional, Dict, List
 
 from fastapi import APIRouter, File, Form, BackgroundTasks, UploadFile
 from google.adk.runners import Runner
@@ -69,6 +69,18 @@ from virtual_streamer.video_generation.story_to_video import (
     scenes_to_video,
     StoryVideoResult,
     concatenate_videos,
+)
+from virtual_streamer.video_generation.h3_client import (
+    WanGPH3Client,
+    H3VideoConfig,
+    H3GenerationParams,
+    H3_FL2VA_TO_TURBO,
+    H3_MODEL_TYPES,
+    H3_QUALITY_PRESETS,
+    H3_REF2VA_MODEL_TYPES,
+    H3_REF2VA_TURBO_LORA,
+    H3_TURBO_LORA_MULTIPLIER,
+    snap_resolution as snap_h3_resolution,
 )
 
 logger = logging.getLogger(__name__)
@@ -642,7 +654,16 @@ class _SingleClipJob:
         remove_background_images_ref: Optional[int] = None,
         sample_solver: Optional[str] = None,
         guidance_phases: Optional[int] = None,
+        # Persistence (optional): when a story id is supplied the clip is
+        # recorded in stories/scenes/segment_candidates instead of existing
+        # only as base64 in the job store.
+        persist_story_id: Optional[str] = None,
+        persist_story_title: Optional[str] = None,
+        persist_scene_index: Optional[int] = None,
     ):
+        self.persist_story_id            = persist_story_id
+        self.persist_story_title         = persist_story_title
+        self.persist_scene_index         = persist_scene_index
         self.prompt                      = prompt
         self.negative_prompt             = negative_prompt
         self.image_bytes                 = image_bytes
@@ -672,6 +693,117 @@ class _SingleClipJob:
         self.remove_background_images_ref = remove_background_images_ref
         self.sample_solver               = sample_solver
         self.guidance_phases             = guidance_phases
+
+
+async def _persist_single_clip(job_id: str, job: "_SingleClipJob", result) -> Dict[str, Any]:
+    """Record a single clip in stories/scenes/segment_candidates and MinIO.
+
+    Without this, a clip generated through this endpoint exists only as base64
+    inside the job store: nothing in the database says it was ever made, and
+    the prompt, seed and settings that produced it are gone once the job
+    expires. Reference-driven runs additionally lose which references
+    conditioned them, so the take cannot be reproduced.
+
+    Opt-in via `persist_story_id`, and best-effort: a database or storage
+    failure must not fail a generation that already succeeded.
+    """
+    if not job.persist_story_id:
+        return {}
+
+    from virtual_streamer.utils.minio_client import get_storage_client
+    from virtual_streamer.utils.story_repository import get_story_repository
+
+    try:
+        repo = get_story_repository()
+        storage = get_storage_client()
+        story_id = job.persist_story_id
+        scene_index = job.persist_scene_index if job.persist_scene_index is not None else 0
+
+        if await repo.get_story(story_id) is None:
+            # No template: a single clip is not a template-driven story, and
+            # story_template_id is nullable precisely so this need not lie.
+            await repo.create_story(
+                story_id=story_id,
+                story_template_id=None,
+                title=job.persist_story_title or f"single-clip {story_id}",
+                story_plan="",
+                raw_agent_output={"source": "POST /video-generation/single-clip"},
+                status="GENERATING",
+            )
+
+        scene_id = str(uuid.uuid4())
+        await repo.create_scene(
+            scene_id=scene_id,
+            story_id=story_id,
+            scene_index=scene_index,
+            prompt=job.prompt,
+            raw_scene_data={"job_id": job_id, "model_type": job.model_type},
+        )
+
+        video_key = f"stories/{story_id}/scenes/{scene_id}.mp4"
+        await storage.upload_file(result.video_path, video_key)
+        await repo.update_scene_artifacts(
+            scene_id=scene_id,
+            video_segment_key=video_key,
+            duration_seconds=result.duration_seconds,
+        )
+
+        # The take itself, with everything needed to reproduce it.
+        candidate_id = str(uuid.uuid4())
+        await repo.create_candidate(
+            candidate_id=candidate_id,
+            scene_id=scene_id,
+            seed=job.seed,
+            generation_params={
+                "prompt": job.prompt,
+                "negative_prompt": job.negative_prompt,
+                "model_type": job.model_type,
+                "resolution": job.resolution,
+                "num_inference_steps": job.num_inference_steps,
+                "guidance_scale": job.guidance_scale,
+                "flow_shift": job.flow_shift,
+                "video_prompt_type": job.video_prompt_type,
+                "image_prompt_type": job.image_prompt_type,
+                "audio_prompt_type": job.audio_prompt_type,
+                "activated_loras": job.activated_loras,
+                "loras_multipliers": job.loras_multipliers,
+                "wangp_url": job.wangp_url,
+                "job_id": job_id,
+            },
+            video_key=video_key,
+            duration_seconds=result.duration_seconds,
+            selected=True,
+            selection_source="fallback",  # no judge ran on a single clip
+        )
+
+        # Uploaded references, so a reference-driven take stays reproducible.
+        for payload, role in (
+            (job.image_bytes, "image_start"),
+            (job.end_image_bytes, "image_end"),
+            (job.image_ref_bytes, "image_ref"),
+            (job.audio_bytes, "audio_guide"),
+            (job.video_bytes, "video_guide"),
+        ):
+            if not payload:
+                continue
+            ext = {"audio_guide": "wav", "video_guide": "mp4"}.get(role, "png")
+            ref_key = f"stories/{story_id}/references/{scene_id}_{role}.{ext}"
+            await storage.put_object(ref_key, payload)
+            await repo.create_reference_artifact(
+                artifact_id=str(uuid.uuid4()),
+                scene_id=scene_id,
+                reference_key=ref_key,
+                reference_role=role,
+                notes=f"uploaded with single-clip job {job_id}",
+            )
+
+        await repo.update_story_status(story_id, "COMPLETED", final_video_key=video_key)
+        logger.info(f"single-clip job {job_id} persisted: story={story_id} scene={scene_id}")
+        return {"story_id": story_id, "scene_id": scene_id, "candidate_id": candidate_id,
+                "video_key": video_key}
+    except Exception as exc:
+        logger.warning(f"single-clip job {job_id}: persistence failed: {exc}", exc_info=True)
+        return {"persistence_error": str(exc)}
 
 
 async def _run_single_clip(job_id: str, job: _SingleClipJob) -> None:
@@ -712,43 +844,72 @@ async def _run_single_clip(job_id: str, job: _SingleClipJob) -> None:
                 with open(image_ref_path, "wb") as fh:
                     fh.write(job.image_ref_bytes)
 
-            config = LTXVideoConfig(server_url=job.wangp_url, timeout=job.wangp_timeout)
-            params = VideoGenerationParams(
-                prompt=job.prompt,
-                negative_prompt=job.negative_prompt,
-                image_start=image_path,
-                audio_guide=audio_path,
-                video_guide=video_path,
-                image_end=end_image_path,
-                image_refs=[image_ref_path] if image_ref_path else [],
-                model_type=job.model_type,
-                resolution=job.resolution,
-                duration_seconds=job.duration_seconds,
-                fps=job.fps,
-                num_inference_steps=job.num_inference_steps,
-                guidance_scale=job.guidance_scale,
-                flow_shift=job.flow_shift,
-                seed=job.seed,
-                audio_scale=job.audio_scale,
-                audio_guidance_scale=job.audio_guidance_scale,
-                denoising_strength=job.denoising_strength,
-                video_prompt_type=job.video_prompt_type,
-                image_prompt_type=job.image_prompt_type,
-                audio_prompt_type=job.audio_prompt_type,
-                keep_frames_video_guide=job.keep_frames_video_guide,
-                activated_loras=job.activated_loras,
-                loras_multipliers=job.loras_multipliers,
-                remove_background_images_ref=job.remove_background_images_ref,
-                sample_solver=job.sample_solver,
-                guidance_phases=job.guidance_phases,
-            )
-
             output_dir = os.path.join(tmpdir, "output")
-            async with WanGPLTXClient(config) as client:
-                result = await client.generate_video(params, output_dir=output_dir)
+
+            if job.model_type in H3_MODEL_TYPES:
+                # MiniMax H3 (video+audio) — mode is inferred from the model name.
+                mode = "ref2va" if "ref2va" in job.model_type else "fl2va"
+                h3_config = H3VideoConfig(server_url=job.wangp_url, timeout=job.wangp_timeout)
+                h3_params = H3GenerationParams(
+                    mode=mode,
+                    prompt=job.prompt,
+                    negative_prompt=job.negative_prompt,
+                    image_start=image_path,
+                    image_end=end_image_path,
+                    image_refs=[image_ref_path] if image_ref_path else [],
+                    video_guide=video_path,
+                    audio_guide=audio_path,
+                    model_type=job.model_type,
+                    resolution=snap_h3_resolution(job.resolution),
+                    duration_seconds=job.duration_seconds,
+                    num_inference_steps=job.num_inference_steps,
+                    seed=job.seed,
+                    video_prompt_type=job.video_prompt_type,
+                    image_prompt_type=job.image_prompt_type,
+                    audio_prompt_type=job.audio_prompt_type,
+                    activated_loras=job.activated_loras,
+                    loras_multipliers=job.loras_multipliers,
+                )
+                async with WanGPH3Client(h3_config) as client:
+                    result = await client.generate_video(h3_params, output_dir=output_dir)
+            else:
+                config = LTXVideoConfig(server_url=job.wangp_url, timeout=job.wangp_timeout)
+                params = VideoGenerationParams(
+                    prompt=job.prompt,
+                    negative_prompt=job.negative_prompt,
+                    image_start=image_path,
+                    audio_guide=audio_path,
+                    video_guide=video_path,
+                    image_end=end_image_path,
+                    image_refs=[image_ref_path] if image_ref_path else [],
+                    model_type=job.model_type,
+                    resolution=job.resolution,
+                    duration_seconds=job.duration_seconds,
+                    fps=job.fps,
+                    num_inference_steps=job.num_inference_steps,
+                    guidance_scale=job.guidance_scale,
+                    flow_shift=job.flow_shift,
+                    seed=job.seed,
+                    audio_scale=job.audio_scale,
+                    audio_guidance_scale=job.audio_guidance_scale,
+                    denoising_strength=job.denoising_strength,
+                    video_prompt_type=job.video_prompt_type,
+                    image_prompt_type=job.image_prompt_type,
+                    audio_prompt_type=job.audio_prompt_type,
+                    keep_frames_video_guide=job.keep_frames_video_guide,
+                    activated_loras=job.activated_loras,
+                    loras_multipliers=job.loras_multipliers,
+                    remove_background_images_ref=job.remove_background_images_ref,
+                    sample_solver=job.sample_solver,
+                    guidance_phases=job.guidance_phases,
+                )
+                async with WanGPLTXClient(config) as client:
+                    result = await client.generate_video(params, output_dir=output_dir)
 
             with open(result.video_path, "rb") as fh:
                 video_b64 = base64.b64encode(fh.read()).decode()
+
+            persisted = await _persist_single_clip(job_id, job, result)
 
         await job_store.update_job(
             job_id,
@@ -760,6 +921,7 @@ async def _run_single_clip(job_id: str, job: _SingleClipJob) -> None:
                 "height": result.height,
                 "fps": result.fps,
                 "prompt_id": result.prompt_id,
+                **persisted,
             },
         )
 
@@ -856,7 +1018,7 @@ async def generate_single_clip(
     wangp_url:             str           = Form("http://gx10-cbc5:8082"),
     wangp_timeout:         float         = Form(600.0),
     quality_preset:        Optional[str] = Form(None, description="Named preset: 'fast', 'quality', 'high_quality'."),
-    model_type:            str           = Form("ltx2_22B_distilled_1_1"),
+    model_type:            str           = Form("minimax_h3_fl2va_pruned"),
     resolution:            str           = Form("1280x720"),
     duration_seconds:      float         = Form(4.0),
     fps:                   int           = Form(24),
@@ -881,6 +1043,9 @@ async def generate_single_clip(
     video:                 Optional[UploadFile] = File(default=None, description="Source video for V2V (also set video_prompt_type)."),
     end_image:             Optional[UploadFile] = File(default=None, description="End/last-frame conditioning image (also set image_prompt_type containing 'E')."),
     image_ref:             Optional[UploadFile] = File(default=None, description="Identity reference image (set video_prompt_type='I')."),
+    persist_story_id:      Optional[str] = Form(None, description="Record this clip under this story id (created if absent) in stories/scenes/segment_candidates, with its prompt, seed, settings and uploaded references. Omit to keep the clip job-store-only."),
+    persist_story_title:   Optional[str] = Form(None, description="Title used when persist_story_id names a story that does not exist yet."),
+    persist_scene_index:   Optional[int] = Form(None, description="Scene index within the story (default 0)."),
 ):
     """
     Generate a single video clip via POST /jobs/raw.
@@ -895,13 +1060,39 @@ async def generate_single_clip(
     - Talking head (ID-LoRA):      image + audio + image_prompt_type="S" + audio_prompt_type="A1O"
 
     Quality presets (``quality_preset``): ``fast`` · ``quality`` · ``high_quality``.
+    ``fast`` selects the 4-step Turbo distillation on an H3 model_type (instead
+    of the LTX model-swap ``fast`` implies), dropping num_inference_steps to 4:
+    an FL2VA model_type swaps to the matching Turbo checkpoint
+    (``minimax_h3_fl2va_turbo`` / ``minimax_h3_fl2va_pruned_turbo``); a Ref2VA
+    model_type keeps its checkpoint and activates the Ref2VA Turbo LoRA
+    instead, since no Ref2VA Turbo checkpoint exists. An explicit
+    ``activated_loras`` is left alone — the LoRA is only injected when the
+    caller passed none.
 
     Poll ``GET /api/v1/jobs/{job_id}`` for status. The completed result contains
     ``video_b64`` (base64-encoded MP4) and duration/resolution metadata.
     """
-    if quality_preset and quality_preset in VIDEO_PRESETS:
+    if quality_preset and model_type in H3_MODEL_TYPES:
+        mode = "ref2va" if model_type in H3_REF2VA_MODEL_TYPES else "fl2va"
+        h3_preset = H3_QUALITY_PRESETS[mode].get(quality_preset)
+    else:
+        h3_preset = None
+
+    if h3_preset is not None:
+        if num_inference_steps == 8:
+            num_inference_steps = int(h3_preset.get("num_inference_steps", num_inference_steps))
+        if model_type in H3_FL2VA_TO_TURBO:
+            model_type = H3_FL2VA_TO_TURBO[model_type]
+        elif model_type in H3_REF2VA_MODEL_TYPES and not activated_loras.strip():
+            # flow_shift is not forwarded on the H3 path — H3GenerationParams
+            # already fixes it at 12.0, the schedule the LoRA was distilled on.
+            activated_loras = H3_REF2VA_TURBO_LORA
+            loras_multipliers = H3_TURBO_LORA_MULTIPLIER
+    elif quality_preset and quality_preset in VIDEO_PRESETS:
         preset = VIDEO_PRESETS[quality_preset]
-        if model_type == "ltx2_22B_distilled_1_1":
+        # quality_preset only selects an LTX model_type; only apply it when the
+        # caller hasn't explicitly chosen a model (still on the endpoint default).
+        if model_type == "minimax_h3_fl2va_pruned":
             model_type = preset.get("model_type", model_type)
         if num_inference_steps == 8:
             num_inference_steps = int(preset.get("num_inference_steps", num_inference_steps))
@@ -916,6 +1107,9 @@ async def generate_single_clip(
     lora_list = [l.strip() for l in activated_loras.split(",") if l.strip()]
 
     job = _SingleClipJob(
+        persist_story_id=persist_story_id,
+        persist_story_title=persist_story_title,
+        persist_scene_index=persist_scene_index,
         prompt=prompt,
         negative_prompt=negative_prompt,
         image_bytes=image_bytes,

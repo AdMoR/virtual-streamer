@@ -1,5 +1,5 @@
 ---
-name: vsctl-e2e-video
+name: video-generation-cli
 description: Generate a video end-to-end from a script using the vsctl CLI — covers all three subcases (no existing story template, existing template, regeneration of a previous run with edits) plus the service prerequisites to check before starting. Use when asked to produce, script, or regenerate a video via vsctl / the REST API from the terminal or by an agent.
 ---
 
@@ -66,10 +66,23 @@ memory pool and get the process killed. So:
      --json '{"story_concept": "A parody of Cest pas Sorcier where Fred explains crypto"}'
    ```
    Note the returned template `id`. Verify: `vsctl call list-story-templates`.
-2. **Create/verify characters** the template needs
-   (`vsctl call create-character --json @character.json`, then upload identity
-   images and voice samples via the API or the Character Registration app —
-   these are multipart uploads, easier through `apps/creation_interface.html`).
+2. **Create/verify characters** the template needs. `create-character` and
+   `create-story-template` are `multipart/form-data` endpoints (`Form(...)`
+   params server-side), **not JSON** — `vsctl call --json` always sends
+   `application/json`, so posting `--json @character.json` to either gets a
+   422 with every required field reported `"missing"`/`input: null` even
+   though the JSON itself is well-formed. Either use
+   `apps/creation_interface.html` (built for multipart uploads), or POST
+   directly with `requests.post(url, data={...}, files={...})` (form fields,
+   not `json=`) — see [[video-h3-prompting]] for the general pattern of
+   calling the underlying services directly when vsctl can't express the
+   request. A character can be created with a placeholder/silent voice
+   sample file and no identity images when no real assets exist yet
+   (`voice_files` is a required list — at least one file must be attached —
+   but `identity_files` defaults to empty); the pipeline degrades gracefully
+   to unconditioned generation rather than failing (see
+   `story_to_video.py`'s `identity_images`/`voice_samples` handling, all
+   optional with `None` fallbacks).
 3. Optionally pre-create locations: `vsctl call generate-location
    --json '{"location_name": "Workshop", "story_template_id": "TPL"}'`.
    Otherwise the pipeline creates locations automatically from the script.
@@ -82,7 +95,10 @@ memory pool and get the process killed. So:
    there is **no `story_concept` field** (pass it and it's silently dropped),
    so encode the premise *and any required twist* in `title` + `news_context`.
    The endpoint runs three LLM agents and routinely exceeds vsctl's 120 s
-   default, so pass `--timeout 600` and save the output for the next step:
+   default — even `--timeout 600` can time out on a slow pass, so prefer
+   `--timeout 1800` and run it `run_in_background` if your harness supports
+   that, rather than re-running on a 600s timeout — and save the output for
+   the next step:
    ```bash
    vsctl call generate-script --timeout 600 --json '{
      "title": "Fred se lance dans la vente de ventilateurs pendant la canicule",

@@ -589,3 +589,108 @@ def pytest_configure(config):
 if __name__ == "__main__":
     # Run tests
     pytest.main([__file__, "-v"])
+
+
+# ===========================================================================
+# Single-clip persistence (POST /video-generation/single-clip)
+# ===========================================================================
+
+
+def _single_clip_job(**overrides):
+    """A _SingleClipJob with only the fields persistence reads."""
+    from virtual_streamer.api.high_level.video_generation import _SingleClipJob
+
+    kwargs = dict(
+        prompt="a brief", negative_prompt="", image_bytes=None, audio_bytes=None,
+        video_bytes=None, end_image_bytes=None, wangp_url="http://gpu:8082",
+        wangp_timeout=600.0, model_type="minimax_h3_ref2va_pruned", resolution="480x832",
+        duration_seconds=5.0, fps=24, num_inference_steps=20, guidance_scale=1.0,
+        flow_shift=12.0, seed=1234, audio_scale=1.0, audio_guidance_scale=1.0,
+        denoising_strength=1.0, video_prompt_type="I", image_prompt_type="",
+        audio_prompt_type="A",
+    )
+    kwargs.update(overrides)
+    return _SingleClipJob(**kwargs)
+
+
+def _fake_result(tmp_path):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"fake")
+    return MagicMock(video_path=str(video), duration_seconds=5.17, width=480, height=832)
+
+
+@pytest.mark.asyncio
+async def test_single_clip_persistence_is_opt_in(tmp_path):
+    """Without persist_story_id nothing is written — the endpoint's old behaviour."""
+    from virtual_streamer.api.high_level import video_generation as vg
+
+    repo = MagicMock(get_story=AsyncMock(return_value=None), create_story=AsyncMock())
+    with patch.object(vg, "_persist_single_clip", wraps=vg._persist_single_clip):
+        with patch("virtual_streamer.utils.story_repository.get_story_repository", return_value=repo):
+            out = await vg._persist_single_clip("job1", _single_clip_job(), _fake_result(tmp_path))
+
+    assert out == {}
+    repo.create_story.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_single_clip_persists_story_scene_candidate_and_references(tmp_path):
+    """With a story id, the clip lands in all three levels, references included.
+
+    The candidate must carry the prompt and settings: a stored take that cannot
+    be reproduced is the failure mode this persistence exists to prevent.
+    """
+    from virtual_streamer.api.high_level import video_generation as vg
+
+    repo = MagicMock(
+        get_story=AsyncMock(return_value=None),
+        create_story=AsyncMock(),
+        create_scene=AsyncMock(),
+        update_scene_artifacts=AsyncMock(),
+        create_candidate=AsyncMock(),
+        create_reference_artifact=AsyncMock(),
+        update_story_status=AsyncMock(),
+    )
+    storage = MagicMock(upload_file=AsyncMock(), put_object=AsyncMock())
+    job = _single_clip_job(
+        persist_story_id="s1",
+        persist_story_title="My clip",
+        persist_scene_index=2,
+        image_ref_bytes=b"png-bytes",
+        audio_bytes=b"wav-bytes",
+    )
+
+    with patch("virtual_streamer.utils.story_repository.get_story_repository", return_value=repo), \
+         patch("virtual_streamer.utils.minio_client.get_storage_client", return_value=storage):
+        out = await vg._persist_single_clip("job2", job, _fake_result(tmp_path))
+
+    assert out["story_id"] == "s1"
+    assert out["video_key"].startswith("stories/s1/scenes/")
+
+    # Story created without a template — a single clip is not template-driven.
+    assert repo.create_story.await_args.kwargs["story_template_id"] is None
+    assert repo.create_scene.await_args.kwargs["scene_index"] == 2
+
+    params = repo.create_candidate.await_args.kwargs["generation_params"]
+    assert params["prompt"] == "a brief"
+    assert params["model_type"] == "minimax_h3_ref2va_pruned"
+    assert params["num_inference_steps"] == 20
+    assert repo.create_candidate.await_args.kwargs["seed"] == 1234
+
+    roles = {c.kwargs["reference_role"] for c in repo.create_reference_artifact.await_args_list}
+    assert roles == {"image_ref", "audio_guide"}
+    repo.update_story_status.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_single_clip_persistence_failure_does_not_break_generation(tmp_path):
+    """A DB outage must not fail a generation that already produced a video."""
+    from virtual_streamer.api.high_level import video_generation as vg
+
+    repo = MagicMock(get_story=AsyncMock(side_effect=RuntimeError("db down")))
+    with patch("virtual_streamer.utils.story_repository.get_story_repository", return_value=repo):
+        out = await vg._persist_single_clip(
+            "job3", _single_clip_job(persist_story_id="s1"), _fake_result(tmp_path)
+        )
+
+    assert "persistence_error" in out

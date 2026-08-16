@@ -54,7 +54,7 @@ scene loop (story_to_video.story_input_to_video)
 - MCP tools in `mcp_server/server.py` (list_stories … export_judge_feedback).
 - `scripts/vsctl.py` — OpenAPI-discovering CLI (`ops`/`describe`/`call`) so an
   agent can enumerate and invoke every endpoint without prior knowledge.
-- Skill: `.claude/skills/video-review/SKILL.md`.
+- Skill: `.claude/skills/video-take-review/SKILL.md`.
 
 ## Replayability
 - Exact seed replay: pass `seed_hunt_seeds=[…]` (seeds are stored per candidate).

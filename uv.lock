@@ -2575,6 +2575,19 @@ wheels = [
 ]
 
 [[package]]
+name = "mooncake"
+version = "0.0.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pandas" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/00/c8/3fceb3a74df36fd15b6b26ea180b236e969f21554760fa7e6c51845fb4a6/mooncake-0.0.1.tar.gz", hash = "sha256:fb566fefcf2163113cdb1fca817758199411f020b913002e069db74d001c6f38", size = 14553, upload-time = "2024-07-19T18:06:24.478Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d2/99/08b36aa484e861dcf490e6197da2659d0a04df6fe80dd3733a0caffd4e8a/mooncake-0.0.1-py3-none-any.whl", hash = "sha256:bf2fed95365ba4c0f5218bfc9a8b55c8fe343ccfaff2e18d7060fe044158babc", size = 14468, upload-time = "2024-07-19T18:06:23.289Z" },
+]
+
+[[package]]
 name = "more-itertools"
 version = "10.7.0"
 source = { registry = "https://pypi.org/simple" }
@@ -4676,6 +4689,7 @@ dependencies = [
     { name = "mcp", extra = ["cli"] },
     { name = "mediapipe" },
     { name = "mlflow" },
+    { name = "mooncake" },
     { name = "num2words" },
     { name = "numba" },
     { name = "numpy" },
@@ -4734,6 +4748,7 @@ requires-dist = [
     { name = "mcp", extras = ["cli"], specifier = ">=1.0.0" },
     { name = "mediapipe", specifier = ">=0.10.14" },
     { name = "mlflow", specifier = ">=3.1.4" },
+    { name = "mooncake", specifier = ">=0.0.1" },
     { name = "num2words", specifier = ">=0.5.14" },
     { name = "numba", specifier = ">=0.60.0" },
     { name = "numpy", specifier = "<2" },

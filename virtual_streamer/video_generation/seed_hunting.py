@@ -21,7 +21,7 @@ import logging
 import os
 import random
 import uuid
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -169,9 +169,13 @@ async def hunt_segment(
             verdict=verdict,
         )
         candidates.append(candidate)
+        artifact_detail = [
+            f"{a.category}({a.severity}): {a.description}" for a in verdict.artifacts
+        ]
         logger.info(
             f"[seed-hunt] {label}: passed={verdict.passed} score={verdict.score:.1f} "
-            f"artifacts={[a.category for a in verdict.artifacts]}"
+            f"artifacts={artifact_detail} reasoning={verdict.reasoning!r} "
+            f"judge_error={verdict.judge_error!r}"
         )
 
         if verdict.passed and verdict.score >= hunt_config.accept_score:
@@ -194,10 +198,20 @@ async def persist_candidates(
     db_scene_id: str,
     candidates: List[CandidateResult],
     minio_prefix: str,
+    prompt: Optional[str] = None,
+    generation_params: Optional[Dict[str, Any]] = None,
 ) -> None:
     """
     Upload every candidate video to MinIO and insert segment_candidates rows.
     Best-effort: logs but never raises (observability must not break generation).
+
+    *prompt* and *generation_params* are what make a stored take reproducible.
+    Pass them: without them a candidate row records only `prompt_id`, which is
+    the basename of the output file, not a prompt — so nothing in the database
+    says what text or model settings produced the video. The scene's own prompt
+    is not a substitute, since a scene re-generated from an edited brief leaves
+    its earlier candidates pointing at a prompt they never ran with (see
+    .claude/skills/video-take-review, "Traceability").
     """
     for cand in candidates:
         try:
@@ -208,14 +222,19 @@ async def persist_candidates(
             cand.segment.minio_video_key = video_key if cand.selected else cand.segment.minio_video_key
 
             if story_repo:
+                params: Dict[str, Any] = {
+                    "prompt_id": cand.segment.prompt_id,
+                    "duration_seconds": cand.segment.duration_seconds,
+                }
+                if generation_params:
+                    params.update(generation_params)
+                if prompt is not None:
+                    params["prompt"] = prompt
                 await story_repo.create_candidate(
                     candidate_id=cand.candidate_id,
                     scene_id=db_scene_id,
                     seed=cand.seed,
-                    generation_params={
-                        "prompt_id": cand.segment.prompt_id,
-                        "duration_seconds": cand.segment.duration_seconds,
-                    },
+                    generation_params=params,
                     video_key=video_key,
                     image_key=cand.segment.minio_image_key,
                     judge_verdict=cand.verdict.model_dump() if cand.verdict else None,

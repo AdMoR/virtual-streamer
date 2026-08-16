@@ -6,15 +6,23 @@ creation on first connection). Binary files remain in MinIO; only metadata
 and MinIO keys are stored here.
 
 Tables created (in dependency order):
-  stories                     — one row per generated story
-  scenes                      — one row per video segment within a story
-  conditioning_image_artifacts — provenance of the SD conditioning image per scene
+  stories                        — one row per generated story
+  scenes                         — one row per video segment within a story
+  conditioning_image_artifacts   — provenance of the SD conditioning image per scene
+                                   (LTX-style: one generated image conditions the shot)
+  generation_reference_artifacts — provenance of the reference files per scene
+                                   (H3-style: image_refs / audio_guide / video_guide)
+  segment_candidates             — one row per generated take, with seed and params
+  judge_feedback                 — human labels on candidates
 """
 
 import json
+import logging
 from typing import Any, Dict, List, Optional
 
 from virtual_streamer.utils.base_repository import BaseMySQLRepository
+
+logger = logging.getLogger(__name__)
 
 
 class StoryRepository(BaseMySQLRepository):
@@ -26,7 +34,7 @@ class StoryRepository(BaseMySQLRepository):
         await cur.execute("""
             CREATE TABLE IF NOT EXISTS stories (
                 story_id          CHAR(36)     NOT NULL PRIMARY KEY,
-                story_template_id VARCHAR(255) NOT NULL,
+                story_template_id VARCHAR(255),
                 title             TEXT         NOT NULL,
                 story_plan        TEXT         NOT NULL,
                 status            ENUM('PENDING','GENERATING','COMPLETED','FAILED')
@@ -75,6 +83,27 @@ class StoryRepository(BaseMySQLRepository):
             )
         """)
 
+        # H3's counterpart to conditioning_image_artifacts. Reference-driven
+        # models (ref2va) are conditioned by image_refs / audio_guide /
+        # video_guide rather than by a single generated conditioning image, so
+        # the artifact table above has nowhere to put them and they were being
+        # lost. One row per reference file used by a scene, with the role it
+        # played — which is what makes a take reproducible from the database.
+        await cur.execute("""
+            CREATE TABLE IF NOT EXISTS generation_reference_artifacts (
+                artifact_id    CHAR(36)     NOT NULL PRIMARY KEY,
+                scene_id       CHAR(36)     NOT NULL,
+                reference_key  VARCHAR(512) NOT NULL,
+                reference_role ENUM('image_ref','audio_guide','video_guide',
+                                    'image_start','image_end','style_ref')
+                                            NOT NULL,
+                position       INT          NOT NULL DEFAULT 0,
+                notes          TEXT,
+                created_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (scene_id) REFERENCES scenes(scene_id) ON DELETE CASCADE
+            )
+        """)
+
         await cur.execute("""
             CREATE TABLE IF NOT EXISTS segment_candidates (
                 candidate_id      CHAR(36)     NOT NULL PRIMARY KEY,
@@ -110,12 +139,26 @@ class StoryRepository(BaseMySQLRepository):
             )
         """)
 
+        # Migration for databases created before story_template_id became
+        # optional. A story generated outside the template-driven pipeline (an
+        # H3 batch script, a one-off clip) has no template, and requiring one
+        # forced callers to invent a placeholder row just to record their work.
+        # MySQL allows NULL under a foreign key, so the FK still holds for
+        # stories that do have a template. Idempotent: re-running on an
+        # already-nullable column is a no-op.
+        try:
+            await cur.execute(
+                "ALTER TABLE stories MODIFY story_template_id VARCHAR(255) NULL"
+            )
+        except Exception as exc:  # older/locked schema — not worth failing startup
+            logger.warning("story_template_id nullable migration skipped: %s", exc)
+
     # ── Story CRUD ─────────────────────────────────────────────────────────────
 
     async def create_story(
         self,
         story_id: str,
-        story_template_id: str,
+        story_template_id: Optional[str],
         title: str,
         story_plan: str,
         raw_agent_output: dict,
@@ -273,6 +316,17 @@ class StoryRepository(BaseMySQLRepository):
         )
         return self._scene_row_to_dict(row) if row else None
 
+    async def update_scene_prompt(self, scene_id: str, prompt: str) -> Optional[dict]:
+        """Replace a scene's generation prompt.
+
+        Needed when a scene is re-generated from an edited brief: without it the
+        stored prompt silently describes an older take than the one on disk.
+        """
+        await self._execute(
+            "UPDATE scenes SET prompt = %s WHERE scene_id = %s", (prompt, scene_id)
+        )
+        return await self.get_scene(scene_id)
+
     async def update_scene_artifacts(
         self,
         scene_id: str,
@@ -331,6 +385,74 @@ class StoryRepository(BaseMySQLRepository):
             "flux_prompt_json": json.loads(r[5]) if r[5] else {},
             "created_at": r[6].isoformat() if r[6] else None,
         }
+
+    # ── GenerationReferenceArtifact CRUD (H3 / reference-driven models) ───────
+
+    _REFERENCE_COLS = (
+        "artifact_id, scene_id, reference_key, reference_role, position, notes, created_at"
+    )
+
+    @staticmethod
+    def _reference_row_to_dict(r) -> Dict[str, Any]:
+        return {
+            "artifact_id": r[0],
+            "scene_id": r[1],
+            "reference_key": r[2],
+            "reference_role": r[3],
+            "position": r[4],
+            "notes": r[5],
+            "created_at": r[6].isoformat() if r[6] else None,
+        }
+
+    async def create_reference_artifact(
+        self,
+        artifact_id: str,
+        scene_id: str,
+        reference_key: str,
+        reference_role: str,
+        position: int = 0,
+        notes: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Record one reference file (and its role) that conditioned a scene.
+
+        `position` is the reference's index within its role, and it is load
+        bearing rather than cosmetic: H3 numbers references by input order
+        (`<Picture 1>`, `<Audio 1>`, …), so a reordered list mislabels the
+        prompt. Store the order the job actually used.
+        """
+        await self._execute(
+            """
+            INSERT INTO generation_reference_artifacts
+                (artifact_id, scene_id, reference_key, reference_role, position, notes)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (artifact_id, scene_id, reference_key, reference_role, position, notes),
+        )
+        return await self.get_reference_artifact(artifact_id)
+
+    async def get_reference_artifact(self, artifact_id: str) -> Optional[Dict[str, Any]]:
+        row = await self._fetch_one(
+            f"SELECT {self._REFERENCE_COLS} FROM generation_reference_artifacts "
+            "WHERE artifact_id = %s",
+            (artifact_id,),
+        )
+        return self._reference_row_to_dict(row) if row else None
+
+    async def get_reference_artifacts_for_scene(self, scene_id: str) -> List[Dict[str, Any]]:
+        rows = await self._fetch_all(
+            f"""
+            SELECT {self._REFERENCE_COLS} FROM generation_reference_artifacts
+            WHERE scene_id = %s ORDER BY reference_role ASC, position ASC
+            """,
+            (scene_id,),
+        )
+        return [self._reference_row_to_dict(r) for r in rows]
+
+    async def delete_reference_artifacts_for_scene(self, scene_id: str) -> int:
+        """Clear a scene's references before re-recording them (idempotent re-runs)."""
+        return await self._execute(
+            "DELETE FROM generation_reference_artifacts WHERE scene_id = %s", (scene_id,)
+        )
 
     async def create_conditioning_image_artifact(
         self,
@@ -449,6 +571,30 @@ class StoryRepository(BaseMySQLRepository):
             (scene_id,),
         )
         return [self._candidate_row_to_dict(r) for r in rows]
+
+    async def update_candidate_generation_params(
+        self, candidate_id: str, generation_params: dict
+    ) -> Optional[dict]:
+        """Replace a candidate's generation_params (prompt, model settings, …).
+
+        Used to backfill provenance onto takes recorded before it was captured;
+        the video and seed are left untouched.
+        """
+        await self._execute(
+            "UPDATE segment_candidates SET generation_params = %s WHERE candidate_id = %s",
+            (json.dumps(generation_params, ensure_ascii=False), candidate_id),
+        )
+        return await self.get_candidate(candidate_id)
+
+    async def set_candidate_video_key(
+        self, candidate_id: str, video_key: str
+    ) -> Optional[dict]:
+        """Attach a stored video to an existing candidate (upload-after-create)."""
+        await self._execute(
+            "UPDATE segment_candidates SET video_key = %s WHERE candidate_id = %s",
+            (video_key, candidate_id),
+        )
+        return await self.get_candidate(candidate_id)
 
     async def set_selected_candidate(
         self, candidate_id: str, selection_source: str = "human"

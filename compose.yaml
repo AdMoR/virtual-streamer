@@ -68,7 +68,8 @@ services:
     container_name: video-embedding-server
     depends_on:
       - qdrant
-
+    env_file:
+      - .env
     # NO GPU sections - removed deploy.resources and devices
 
     environment:
@@ -224,6 +225,24 @@ services:
         condition: service_healthy
     restart: always
 
+  agents_observe:
+    build:
+      context: /media/amor/data/virtual_streamer_folder/agent_observability/repo
+      dockerfile: Dockerfile
+    container_name: agents_observe
+    environment:
+      AGENTS_OBSERVE_SERVER_PORT: "4981"
+      AGENTS_OBSERVE_DB_PATH: /data/observe.db
+      AGENTS_OBSERVE_CLIENT_DIST_PATH: /app/client/dist
+      AGENTS_OBSERVE_LOG_LEVEL: debug
+      AGENTS_OBSERVE_RUNTIME: docker
+    # Bound to loopback only — the dashboard/WebSocket have no auth.
+    ports:
+      - "127.0.0.1:4981:4981"
+    volumes:
+      - agents_observe_data:/data
+    restart: unless-stopped
+
 volumes:
   atari_roms:
     driver: local
@@ -263,6 +282,12 @@ volumes:
     driver_opts:
       type: none
       device: /media/amor/data/virtual_streamer_folder/tts_checkpoints
+      o: bind
+  agents_observe_data:
+    driver: local
+    driver_opts:
+      type: none
+      device: /media/amor/data/virtual_streamer_folder/agent_observability/data
       o: bind
 
 

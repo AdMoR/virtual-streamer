@@ -14,6 +14,7 @@ This folder contains the design documentation for the Virtual Streamer system ar
 | [Agents](./agents.md) | Google ADK agent architecture and patterns |
 | [Streaming](./streaming.md) | OBS streaming infrastructure and playlist management |
 | [Migration Plan](./migration-plan.md) | Step-by-step migration roadmap |
+| [SGLang Flux Disaggregation (Experimental)](./sglang-flux-disaggregation.md) | Multi-host Flux.2-klein setup across DGX Spark + RTX 4080, not yet integrated |
 
 ## Key Principles
 

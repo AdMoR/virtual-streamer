@@ -58,6 +58,13 @@ from virtual_streamer.video_generation.scene_input import (
 )
 from virtual_streamer.video_generation.strategies import ConditioningContext, select_strategy
 from virtual_streamer.video_generation.strategies.frame_utils import frames_from_duration
+from virtual_streamer.video_generation.h3_client import (
+    WanGPH3Client,
+    H3VideoConfig,
+    H3GenerationParams,
+    H3_MODEL_TYPES,
+    snap_resolution as _snap_h3_resolution,
+)
 from virtual_streamer.image_generation.stable_cpp_client import (
     StableDiffusionCppClient,
     StableDiffusionCppConfig,
@@ -80,6 +87,26 @@ LOCATION_IMAGE_QUALITY_KEYWORDS = (
 
 # Talking-head constants, params, and A1O prompt logic now live in
 # virtual_streamer/video_generation/strategies/talking_head.py.
+
+
+def _is_h3_model(model_type: str) -> bool:
+    """Whether *model_type* selects a MiniMax H3 (video+audio) backend."""
+    return model_type in H3_MODEL_TYPES
+
+
+def _h3_config_from_ltx(config: LTXVideoConfig) -> H3VideoConfig:
+    """Build an H3VideoConfig from the LTXVideoConfig the caller already provided.
+
+    Both configs describe connection settings to the same WanGP REST server
+    family, so the fields carry over 1:1 — no separate h3_config parameter
+    needs to be threaded through the pipeline.
+    """
+    return H3VideoConfig(
+        server_url=config.server_url,
+        timeout=config.timeout,
+        stream_timeout=config.stream_timeout,
+        api_key=config.api_key,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -421,20 +448,27 @@ async def _upload_debug_manifest(storage: Any, minio_key: str, data: dict) -> Op
 # ---------------------------------------------------------------------------
 
 async def generate_segment_from_input(
-    client: WanGPLTXClient,
+    client: Any,
     scene_input: SceneInput,
     output_dir: str,
-    video_params: VideoGenerationParams,
+    video_params: Any,
     audio_path: Optional[str] = None,
     image_path: Optional[str] = None,
 ) -> SegmentResult:
     """
     Generate one video segment from a SceneInput.
 
-    The conditioning mode (talking-head A1O, reference-sheet ingredient-lora,
-    plain i2v/t2v, ...) is picked per scene by
-    ``strategies.select_strategy()`` — see ``video_generation/strategies/``
-    for the available modes and how a new one gets added.
+    LTX (``client`` is a ``WanGPLTXClient``): the conditioning mode
+    (talking-head A1O, reference-sheet ingredient-lora, plain i2v/t2v, ...) is
+    picked per scene by ``strategies.select_strategy()`` — see
+    ``video_generation/strategies/`` for the available modes and how a new
+    one gets added.
+
+    MiniMax H3 (``video_params.model_type`` names an H3 model): the LTX
+    conditioning strategies don't apply (no reference-sheet mode), so a plain
+    fl2va/ref2va ``H3GenerationParams`` is built directly from the scene's
+    conditioning image/audio. The only LoRA H3 uses is the Ref2VA 4-step
+    Turbo one, forwarded from ``video_params.activated_loras``.
     """
     i = scene_input.scene_index
 
@@ -445,20 +479,65 @@ async def generate_segment_from_input(
     segment_dir = os.path.join(output_dir, f"scene_{i:03d}_{uuid.uuid4().hex[:8]}")
     os.makedirs(segment_dir, exist_ok=True)
 
-    ctx = ConditioningContext(
-        scene_input=scene_input,
-        video_params=video_params,
-        output_dir=segment_dir,
-        image_path=image_path,
-        audio_path=audio_path,
-    )
-    strategy = select_strategy(ctx)
-    logger.info(
-        f"[scene {i}] START  mode={strategy.name}  "
-        f"speaker={scene_input.speaker_id!r}  "
-        f"line={str(scene_input.spoken_line or '')[:60]!r}"
-    )
-    segment_params = await strategy.build_params(ctx)
+    if _is_h3_model(getattr(video_params, "model_type", "")):
+        mode = "ref2va" if "ref2va" in video_params.model_type else "fl2va"
+        logger.info(
+            f"[scene {i}] START  mode=h3-{mode}  model={video_params.model_type}  "
+            f"speaker={scene_input.speaker_id!r}  "
+            f"line={str(scene_input.spoken_line or '')[:60]!r}"
+        )
+        # fl2va takes the conditioning image as image_start ('S'); ref2va has
+        # no image_start field — the same image must go through image_refs
+        # ('I') instead, or the server never sees it.
+        if mode == "ref2va":
+            segment_params = H3GenerationParams(
+                mode=mode,
+                prompt=scene_input.ltx_prompt,
+                image_refs=[image_path] if image_path else [],
+                audio_guide=audio_path,
+                model_type=video_params.model_type,
+                resolution=_snap_h3_resolution(video_params.resolution),
+                duration_seconds=video_params.duration_seconds,
+                num_inference_steps=video_params.num_inference_steps,
+                seed=video_params.seed,
+                video_prompt_type="I" if image_path else "",
+                audio_prompt_type="A" if audio_path else "",
+                # Ref2VA's 4-step Turbo is a LoRA, not a model_type, so it can
+                # only reach H3 through here — pass whatever the caller set
+                # (H3_REF2VA_TURBO_LORA at H3_TURBO_LORA_MULTIPLIER, or none).
+                activated_loras=list(getattr(video_params, "activated_loras", []) or []),
+                loras_multipliers=getattr(video_params, "loras_multipliers", "") or "",
+            )
+        else:
+            # fl2va has no audio-reference input (text + image_start/image_end
+            # only) — the server rejects audio_guide/audio_prompt_type on this
+            # checkpoint with "require the Ref2VA checkpoint".
+            segment_params = H3GenerationParams(
+                mode=mode,
+                prompt=scene_input.ltx_prompt,
+                image_start=image_path,
+                model_type=video_params.model_type,
+                resolution=_snap_h3_resolution(video_params.resolution),
+                duration_seconds=video_params.duration_seconds,
+                num_inference_steps=video_params.num_inference_steps,
+                seed=video_params.seed,
+                image_prompt_type="S" if image_path else "",
+            )
+    else:
+        ctx = ConditioningContext(
+            scene_input=scene_input,
+            video_params=video_params,
+            output_dir=segment_dir,
+            image_path=image_path,
+            audio_path=audio_path,
+        )
+        strategy = select_strategy(ctx)
+        logger.info(
+            f"[scene {i}] START  mode={strategy.name}  "
+            f"speaker={scene_input.speaker_id!r}  "
+            f"line={str(scene_input.spoken_line or '')[:60]!r}"
+        )
+        segment_params = await strategy.build_params(ctx)
 
     result = await client.generate_video(params=segment_params, output_dir=segment_dir)
 
@@ -703,8 +782,14 @@ async def story_input_to_video(
     failed_indices: List[int] = []
     total = len(story_input.scenes)
 
+    if _is_h3_model(params.model_type):
+        client_cm = WanGPH3Client(_h3_config_from_ltx(config))
+        logger.info(f"story_input_to_video: using MiniMax H3 backend (model={params.model_type})")
+    else:
+        client_cm = WanGPLTXClient(config)
+
     try:
-        async with WanGPLTXClient(config) as client:
+        async with client_cm as client:
             for i, scene_input in enumerate(story_input.scenes):
                 # Idle gap before every scene except the first, so the video
                 # server can release GPU/unified memory between segments.
@@ -891,6 +976,15 @@ async def story_input_to_video(
                                 db_scene_id=db_scene_id,
                                 candidates=candidates,
                                 minio_prefix=f"candidates/{db_story_id or 'adhoc'}/{db_scene_id}",
+                                prompt=scene_input.ltx_prompt,
+                                generation_params={
+                                    "server_url": config.server_url,
+                                    "conditioning_image_key": minio_cond_key,
+                                    "speaker_audio_path": speaker_audio_path,
+                                    "scene_index": scene_input.scene_index,
+                                    "speaker_id": scene_input.speaker_id,
+                                    "location_id": scene_input.location_id,
+                                },
                             )
                         segment = next(c.segment for c in candidates if c.selected)
                     else:
