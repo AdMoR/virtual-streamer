@@ -1,354 +1,233 @@
 # Virtual Streamer
 
-This is the codebase to run [AlloJesusChrist](https://www.twitch.tv/allojesuschrist)
+An **LLM video harness**: give it a title, and LLM agents write the script, a video
+model renders each scene, an LLM judge checks the takes, and the result is assembled
+into one video.
 
-## 🚀 Quick Start with the New Unified API
+It started as the engine behind the Twitch channel
+[AlloJesusChrist](https://www.twitch.tv/allojesuschrist).
 
-We've refactored the system into a modern, layered API architecture! 
+## What is a "video harness"?
 
-**Get started in 5 minutes**: See [QUICKSTART_API.md](QUICKSTART_API.md)
+A video model only turns a prompt into a short clip. The harness is everything around
+it that makes the output usable:
 
-### New Features:
-- 🎯 **Layered Architecture**: Low-level entities, medium-level services, high-level applications
-- 🌐 **REST API**: Everything accessible via HTTP endpoints
-- 📊 **Streamlit UI**: User-friendly interface for video generation
-- 🔄 **Async Jobs**: Background processing with progress tracking
-- 🛠️ **Path Resolution**: Automatic path handling between services
-- 📚 **Auto-generated Docs**: Interactive API documentation
+| The model is weak at... | The harness adds... |
+|---|---|
+| Writing a story | LLM agents that turn a title into scenes |
+| Staying consistent | Reusable story templates, characters and locations |
+| Succeeding every time | Several takes per scene, scored by an LLM judge |
+| Remembering its work | Every take, seed and prompt stored and replayable |
+| Being driven by an agent | A small CLI, MCP tools and written skills |
 
-### Quick Commands:
-```bash
-# Start the API server
-./scripts/start_api.sh
-
-# Start the Streamlit UI
-./scripts/start_ui.sh
-
-# View API docs
-open http://localhost:8000/docs
-```
-
-For detailed information, see:
-- [QUICKSTART_API.md](QUICKSTART_API.md) - Get started quickly
-- [README_API.md](README_API.md) - Full API documentation
-- [README_VIDEO_GENERATION.md](README_VIDEO_GENERATION.md) - Video generation details
-
----
-
-
-## Query the api
-
-```JSON
-{
-  "audio_path": "string",
-  "video": {
-    "storage_path": "string",
-    "collection_ids": [
-      "string"
-    ],
-    "clip_id": "string",
-    "metadata": {
-      "duration": 1,
-      "scene_description_text": "string",
-      "scene_keywords": [
-        "string"
-      ],
-      "character_presences": [
-        {
-          "character_id": "string",
-          "start_time": 0,
-          "end_time": 1
-        }
-      ],
-      "source_show_name": "string",
-      "source_episode_name": "string",
-      "start_time_in_source": 0,
-      "end_time_in_source": 1
-    },
-    "created_at": "2025-04-21T14:12:17.730Z",
-    "updated_at": "2025-04-21T14:12:17.730Z"
-  },
-  "options": {
-    "subtitles_enabled": false,
-    "subtitle_style": {
-      "additionalProp1": {}
-    }
-  },
-  "character_id": "string",
-  "output_dir": "string"
-}
-```
-
-
-# Running the code
-
-## Basics of the worker
-
-Most of the code is intended to be run with docker compose
+## How it works
 
 ```
-cp .env.example .env
-sudo docker compose --env-file .env up
+title + story template
+        │
+        ▼
+ 1. Script        LLM agents: raw story → locations → detailed scenes
+        │
+        ▼
+ 2. Brief         an agent rewrites each scene into a detailed H3 prompt
+        │
+        ▼
+ 3. Render        MiniMax H3 produces video and sound together
+        │
+        ▼
+ 4. Judge         a vision LLM scores each take, new seeds are tried if needed
+        │
+        ▼
+ 5. Review        a human or an agent can override, regenerate, recompose
+        │
+        ▼
+ 6. Assemble      concatenate the selected takes, burn subtitles
 ```
 
-## Different running modes 
+Good to know:
 
-Different behaviour activate based on the env variable.
-For a local run, you should remove the var RMQ_URL which overrides the local rabbit config.
+- **Step 2 is not automatic.** The pipeline sends each scene prompt to H3 as written.
+  A short one-line prompt gives noticeably worse results, so the coding agent rewrites
+  it before submitting (see the `video-premise-to-episode` skill).
+- **Seed hunting** is on by default, with up to 3 takes per scene. If the judge is
+  unreachable, takes are accepted and generation carries on.
+- **A "completed" job is not proof of a good video.** Scenes can be missing or have a
+  low score. Audit the run (`video-run-monitor` skill).
 
-To do so, have a look in the .env.example that is the template to run the main compose file
-```
-AWS_ACCESS_KEY=XXXXXX
-AWS_SECRET_KEY=YYYYYY
-RMQ_URL=amqps://abcd:password@domain.rmq2.cloudamqp.com/abcd"
-OPENAI_TOKEN=xxxxxxxx
-```
+## The agent is the operator
 
-TODO : 
-- If not AWS token, stay in local production mode
+The harness is designed so a coding agent can run it from start to finish.
+Its know-how lives in [`.claude/skills/`](.claude/skills):
 
-## Streaming Infrastructure
+| Skill | Use it to... |
+|---|---|
+| `video-premise-to-episode` | Go from a one-line idea to a finished episode |
+| `video-generation-cli` | Create templates, scripts and videos with `vsctl` |
+| `video-h3-prompting` | Write a prompt that H3 understands |
+| `video-h3-recipes` | Choose the generation mode and avoid known failures |
+| `video-reference-assets` | Fetch character images, voices and locations |
+| `video-run-monitor` | Check whether a run really worked |
+| `video-take-review` | Judge, override and regenerate takes |
+| `video-subtitle-burn` | Add word-by-word subtitles |
 
-The streaming module provides database-driven video scheduling and playback for OBS.
+Three ways to drive it:
 
-### Architecture Overview
+- **CLI:** `scripts/vsctl.py`
+- **MCP server:** `virtual_streamer/mcp_server/`
+- **Web pages:** `apps/`, for example `seed_review.html` to compare takes
 
-```
-Twitch Chat ──▶ Main API ──▶ MySQL (Playlists) ◀── Video Server ──▶ OBS
-                    │                                    ▲
-                    └───────▶ MinIO (Videos) ───────────┘
-```
+## MiniMax H3 in short
 
-### Quick Start
+H3 is the current default model, served by a remote WanGP server. It generates the
+picture and a synchronized stereo soundtrack **in a single pass**.
 
-```bash
-# 1. Setup database tables for streaming
-python scripts/setup_streaming_tables.py
+| You need an exact... | Mode | You provide |
+|---|---|---|
+| Place, action or camera move | Text only (T2VA) | A detailed prompt |
+| Face, voice or style | `ref2va` | Reference images or audio |
+| First frame | `fl2va` | A start image |
 
-# 2. Seed test data (optional)
-python scripts/seed_streaming_data.py
+Lessons learned the hard way:
 
-# 3. Start main services
-docker compose up -d
+- **A reference image beats the prompt.** A photo of a footballer in a stadium gives
+  you a stadium, whatever you wrote.
+- **Without references, fix the sentence, not the seed.** Rewriting the prompt works
+  where re-rolling does not.
+- **Check the sound separately.** Good picture does not mean good audio.
+- **It is slow and has a minimum length.** A clip is at least 107 frames (about 4.5 s),
+  and a high-quality take can take over 10 minutes on one GPU.
+- **Burn text afterwards.** On-screen text from the model is unreliable.
 
-# 4. Setup shared network
-./scripts/setup_streaming_network.sh
+Details: [`video-h3-recipes`](.claude/skills/video-h3-recipes/SKILL.md).
 
-# 5. Start streaming stack (OBS + Video Server)
-docker compose -f compose_streaming.yml up -d
-```
+## How we got here
 
-### Key Concepts
+Each early version worked around something video models could not do yet.
 
-- **StreamConfig**: Represents a streaming instance (e.g., a Twitch channel)
-- **MediaProgrammation**: Time-based schedule linking to a StoryTemplate
-- **PlaylistEntry**: A video in the playlist (pending → playing → played)
+| Period | Approach | Idea | Limit |
+|---|---|---|---|
+| 2023 | **Wav2Lip** | Take existing footage, clone a voice (TTS), repaint the lips | Only the mouth moves; handling anything but exactly one face was a problem |
+| 2025 | **Video search** | Cut shows into clips, find the one matching each sentence, let an LLM judge the match | You can only show what was already filmed |
+| Early 2026 | **LTX-2** | Generate a clip when search finds nothing good, then for whole scenes, with audio-driven talking heads | Needs TTS, add-on weights (LoRA) and one setup per kind of shot |
+| August 2026 | **MiniMax H3** | One model generates picture and sound together | Slow, and prompts must be carefully written |
 
-### Video Selection Logic
+### 1. Wav2Lip: moving lips on real footage
 
-1. Get the active programmation based on current time
-2. Return first pending video (by order, then creation time)
-3. If no pending videos, randomly select from already-played videos (fallback)
+The project began as a fork of [Wav2Lip](https://github.com/Rudrabha/Wav2Lip), made
+faster and cheaper to run. A Twitch viewer asked a question, an LLM answered, a TTS
+voice read it, Wav2Lip synced the lips on a base video, and OBS streamed it. It was
+cheap, but every video was the same shot with a different mouth.
 
-### Access Points
+### 2. Video search: editing instead of generating
 
-| Service | URL | Description |
-|---------|-----|-------------|
-| Video Player | http://localhost:5000 | HTML5 player for OBS |
-| OBS (VNC) | vnc://localhost:5901 | OBS control via VNC |
-| OBS (noVNC) | http://localhost:6901 | OBS control via browser |
-| API Docs | http://localhost:8000/docs | Full API documentation |
+To get variety, source shows were split into short clips and indexed by an embedding
+server (VideoPrism embeddings stored in Qdrant). For each sentence of the script,
+the system searched for candidate clips, and an LLM picked the best one. The result
+depended entirely on the library: no matching clip, no good scene.
 
-### API Endpoints
+### 3. LTX-2: the first generation step
 
-```bash
-# Create a stream
-curl -X POST http://localhost:8000/api/v1/streams \
-  -H "Content-Type: application/json" \
-  -d '{"stream_id": "my_stream", "name": "My Stream"}'
+LTX-2 was first added as a fallback for bad search results, then became the main path.
+Its talking-head mode generated lip movement directly from audio, so Wav2Lip was
+removed in May 2026. The price was complexity: a separate strategy for each kind of
+input. Seed hunting and the judge date from this period (July 2026).
 
-# Get next video for stream
-curl http://localhost:8000/api/v1/streams/my_stream/next-video
+### 4. MiniMax H3: the earlier tricks become obsolete
 
-# Add video to playlist
-curl -X POST http://localhost:8000/api/v1/programmations/{id}/playlist \
-  -H "Content-Type: application/json" \
-  -d '{"video_storage_key": "generated_videos/video.mp4"}'
-```
+| Before H3 | With H3 |
+|---|---|
+| Search a clip library | Describe the shot |
+| Generate a TTS voice | Dialogue is part of the generation |
+| Repaint or drive the lips | Lips and voice come out together |
+| Combine several tools and LoRAs | One model family and one prompt |
 
-For detailed documentation, see [docs/design/streaming.md](docs/design/streaming.md).
+The hard part moved from **building the pipeline** to **writing the prompt and
+checking the result**. That is why the harness and its skills are now the core of
+the repo.
 
-### Legacy OBS (Deprecated)
+> **Legacy code is still in the tree.** The LTX-2 strategies remain selectable through
+> `model_type`. The video search client and matcher agents, and parts of the TTS code,
+> are also still there. Wav2Lip itself has been removed. Start with the H3 path.
 
-The old RabbitMQ-based approach is deprecated:
-```bash
-# Old approach - DO NOT USE
-sudo docker compose -f compose_obs.yml --env-file .env up
-``` 
+## Getting started
 
-# Support code
+### Requirements
 
-## Getting training data for a voice model
+- Python 3.11 and [uv](https://docs.astral.sh/uv/)
+- Docker with Compose, and an NVIDIA GPU for the API container as configured
+- A WanGP server with the MiniMax H3 models (`LTX_SERVER_URL`, also used for H3)
+- A local vision LLM for the judge (`configs/agents/video_judge.yaml`)
+- An image server for first frames and locations (`SD_SERVER_URL`)
+- An Anthropic API key for the story agents
 
-Using the container from ...
+> The server addresses in the configs and the volume paths in `compose.yaml` point to
+> the author's machines. Change them for yours.
 
-The whisper french model must be transformed in to the CTranslate format
-
-```commandline
-ct2-transformers-converter --model BELLE-2/Belle-whisper-large-v3-zh --output_dir models/faster-whisper-large-v3 --copy_files tokenizer.json preprocessor_config.json
-```
-
-
-## Run the "compose up"
-
-Required : 
-- AWS creds stored under $HOME/.aws/credentials
-
-
-First time 
-- sudo docker compose up 
-
-Rebuild from scratch
-- docker builder prune
-- sudo docker compose up --build --force-recreate --no-deps 
-
-Testing a single container of the compose 
-- sudo docker run -e OPENAI_TOKEN=xxx -p 7860:7860 --net=host cog-wav2lip-demo:latest
-
-
-## Pushing the image to the Docker hub
-
-```
-#docker login -u amorvend
-docker commit virtual-streamer-demo-1 virtual-streamer:demo
-docker tag  virtual-streamer:demo amorvend/virtual-teacher-space:demo
-docker image push  amorvend/virtual-teacher-space:demo
-```
-
-
-## Preprocessing a video dataset into chunks 
-
-Use the `batch_scene_split.py` script to split videos into scenes using PySceneDetect:
+### Run
 
 ```bash
-# Basic usage
-python scripts/batch_scene_split.py /path/to/videos /path/to/output
+cp env.example .env        # then add ANTHROPIC_API_KEY and your server URLs
+uv sync
+docker compose up -d minio mysql virtual_streamer_api
 
-# With more workers for faster processing
-python scripts/batch_scene_split.py /path/to/videos /path/to/output --workers 8
-
-# Custom minimum scene length (default: 2.5s)
-python scripts/batch_scene_split.py /path/to/videos /path/to/output --min-scene-len 3.0
-
-# Process different video formats
-python scripts/batch_scene_split.py /path/to/videos /path/to/output --pattern "**/*.mkv"
-
-# Dry run to see what would be processed
-python scripts/batch_scene_split.py /path/to/videos /path/to/output --dry-run
+uv run python scripts/vsctl_precheck.py     # are all services up?
+uv run python scripts/vsctl.py ops          # what can I do?
 ```
 
-Features:
-- Multi-threaded processing with configurable worker count
-- Skips already processed videos (detects existing `{video_name}-Scene-*.mp4` files)
-- Progress tracking with success/failure indicators
+API documentation is at <http://localhost:8000/docs>.
 
-Requires: `pip install scenedetect[opencv]`
+### Make a video
 
+```bash
+# 1. Pick a story template
+uv run python scripts/vsctl.py call list-story-templates
 
-With webm conversion
-```
-import os
-from pathlib import Path
-dir_ = Path("/media/amor/data1/Downloads/tibo_in_shape")
-outdir = ""
-files = dir_.glob("**/*.webm")
-import subprocess
-for f in files:
-    print(str(f))
-    temp_f = f"./{os.path.basename(str(f))}.mp4"
-    rez = subprocess.run(["ffmpeg", "-i", str(f), "-y", temp_f])
-    rez = subprocess.run(["scenedetect", "-i", temp_f, "--min-scene-len", "2.5", "--merge-last-scene", "split-video", "-o", "/media/amor/data1/Downloads/tibo_in_shape_clips"])
-    break
+# 2. Write the script
+uv run python scripts/vsctl.py call generate-script --timeout 1800 \
+  --json '{"title": "Your episode idea", "story_template_id": "TEMPLATE_ID"}' > script.json
 
+# 3. Improve each scene prompt, build request.json, then render
+uv run python scripts/vsctl.py call generate-video-from-script \
+  --json @request.json --wait --timeout 3600
 ```
 
-## Running fish audio container 
+Rendering several scenes can outlast `--timeout`; the job keeps running on the server.
+The full walkthrough is in
+[`video-generation-cli`](.claude/skills/video-generation-cli/SKILL.md).
+
+Or simply ask your coding agent:
+*"Make an episode about ... with the video-premise-to-episode skill."*
+
+## Repository map
 
 ```
-sudo docker run --gpus='all' -it --rm -p 7860:7860 fish-speech-fish-speech
+virtual_streamer/
+  agents/             LLM agents: story writing, judge, matching
+  video_generation/   H3 and LTX clients, scene pipeline, seed hunting, subtitles
+  api/                FastAPI service
+  mcp_server/         MCP tools for agents
+  streaming/          Twitch chat, video server, OBS
+  video_search/       Legacy clip search client
+configs/agents/       Model and prompt settings for each agent
+.claude/skills/       Operating manuals for the coding agent
+scripts/              vsctl and helper scripts
+apps/                 HTML tools for creation and review
+tests/                Offline tests
+*.py (root)           One-off production scripts for specific video series
 ```
 
+## Tests
 
-## Feature for the video chunks 
+Model calls and remote services are mocked, so the unit tests run offline.
 
-florence_run
-
-episode_creation_rag
-
-https://huggingface.co/alibaba-pai/VideoCLIP-XL/tree/main/utils/vision_encoder
-
-
-## Lip Sync 
-
-The most reasonable option remains the Wav2Lip repo, because of : 
-
-- widespread adoption
-- variations available : faster, larger image size
-- the version of this repo is hacked to be much cheaper
-
-The main issue was the lack of handling for number_of_face != 1
-
-
-Tested models : 
-
-Very slow and no observable improvement 
-
-```
-sudo docker build -t lip-talker .
-
-python /data/inf_demo.py --video_path /data/demo.mp4 --wav_path /data/audio.wav --ckpt_path /data/global_only.pth --avhubert_root /data/av_hubert/
+```bash
+uv run python -m pytest tests/ -m "not integration" -x -q
+uv run pre-commit install     # once per clone
 ```
 
-## Intelligent subtitle file 
+## More documentation
 
-FFmpeg can do subtitle piece by piece with an intermediate file.
-
-```
-1
-00:00:04,700 --> 00:00:05,090
-You know what
-
-2
-00:00:05,100 --> 00:00:05,990
-we should all do.
-```
-
-with the following command : 
-
-`ffmpeg -i sample_video_ffmpeg.mp4 -vf subtitles=sample_video_subtitle_ffmpeg.srt output_srt.mp4`
-
-"""
-whisperx --model large-v2 --language de examples/sample_de_01.wav
-"""
-
-## Embedding description of video chunks 
-
-ModernBert 
-
-https://huggingface.co/lightonai/modernbert-embed-large
-
-
-
-
-# Previous versions 
-
-
-## Run the code
-
-- Twitch reader : export SHARED_VOLUME="./" && python3 twitch_call.py && python3 chat_reader.py
-- TTS service : python3 TTS/server/server.py --model_name tts_models/multilingual/multi-dataset/your_tts --use_cuda 1
-- Worker : python3 inference.py --checkpoint_path ./checkpoints/Wav2Lip.pth
-- Stream orchestrator : python3 obs_orchestrator.py
-- RabbitMQ : sudo docker run -d --name rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:latest
-- sudo docker logs 41a123fabae5 --tail 150
-
+- [Technical design](docs/technical_design/README.md)
+- [Seed hunting and review](docs/technical_design/seed_hunting_and_review.md)
+- [Streaming](docs/technical_design/streaming.md)
+- [Usage documentation](docs/usage_documentation/README.md)
